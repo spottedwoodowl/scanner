@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
   <title>HP PC / Monitor Serial Scanner</title>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <style>
@@ -16,7 +16,26 @@
     #stopBtn:hover { background: #bd2130; }
     #nextRowBtn { background: #fff3cd; border: 1px solid #d39e00; font-weight: 600; color: #856404; }
     #nextRowBtn:hover { background: #ffeeba; }
-    #reader { width: 100%; max-width: 640px; min-height: 280px; background: #000; margin-top: 12px; border-radius: 8px; overflow: hidden; }
+    
+    /* iOS Webkit viewport and video layout fixes */
+    #reader { 
+      width: 100%; 
+      max-width: 640px; 
+      min-height: 280px; 
+      background: #000; 
+      margin-top: 12px; 
+      border-radius: 8px; 
+      overflow: hidden; 
+      position: relative;
+    }
+    #reader video {
+      width: 100% !important;
+      height: auto !important;
+      object-fit: cover !important;
+      -webkit-playsinline: true;
+      playsinline: true;
+    }
+
     table { width: 100%; border-collapse: collapse; margin-top: 16px; background: white; }
     th, td { border: 1px solid #ddd; padding: 10px; text-align: left; word-break: break-all; }
     th { background: #f1f1f1; font-weight: 600; }
@@ -75,7 +94,6 @@
   </table>
 
   <script>
-    // Fixed unescaped regexes & format constraints
     const SERIAL_EXACT_REGEX = /^[A-Z0-9]{10}$/;
     const PRODUCT_EXACT_REGEX = /^[A-Z0-9]{6,8}(#.*)?$/;
 
@@ -84,7 +102,6 @@
       if (!upper) return null;
       if (SERIAL_EXACT_REGEX.test(upper)) return upper;
       
-      // Fixed: Restored unescaped regex matches
       const labeledMatch = upper.match(/\b(?:S|SN|SER|SERIAL)[:=\s-]*([A-Z0-9]{10})\b/);
       if (labeledMatch && labeledMatch[1]) return labeledMatch[1];
 
@@ -168,14 +185,19 @@
           selectedCameraId = null;
           return;
         }
+        
         devices.forEach((d, i) => {
           const opt = document.createElement("option");
           opt.value = d.id;
           opt.textContent = d.label || ("Camera " + (i + 1));
           cameraSelect.appendChild(opt);
         });
-        const rear = devices.find(d => /back|rear|environment/i.test(d.label || ""));
+
+        // Smart iOS Filter: Pick a true back/rear camera rather than a virtual one
+        const realRear = devices.find(d => /back|rear|environment/i.test(d.label || "") && !/virtual|depth/i.test(d.label || ""));
+        const rear = realRear || devices.find(d => /back|rear/i.test(d.label || ""));
         const initial = rear ? rear.id : devices[0].id;
+        
         selectedCameraId = selectedCameraId && devices.some(d => d.id === selectedCameraId)
           ? selectedCameraId
           : initial;
@@ -239,11 +261,14 @@
       scanner = new Html5Qrcode("reader");
       scanning = true;
 
-      // Fixed: Explicit formats are passed here to ensure 1D linear barcodes (CODE 128 / CODE 39)
-      // and QR Codes are optimized and actively scanned.
       const config = { 
         fps: 15, 
-        disableFlip: false,
+        disableFlip: true, // Crucial for rear barcode reading
+        qrbox: function(width, height) {
+          // Dynamic scanning window based on screen width
+          const size = Math.min(width, height) * 0.7;
+          return { width: size, height: size * 0.4 }; // Wide window optimal for barcodes
+        },
         formatsToSupport: [
           Html5QrcodeSupportedFormats.CODE_128,
           Html5QrcodeSupportedFormats.CODE_39,
@@ -251,9 +276,12 @@
         ]
       };
       
-      const cameraArg = selectedCameraId
-        ? { deviceId: { exact: selectedCameraId } }
-        : { facingMode: "environment" };
+      // Fixed iOS camera fallback setup
+      // If we have a selected camera ID, try it. If it fails, fall back to "environment" (default rear)
+      let cameraArg = { facingMode: "environment" };
+      if (selectedCameraId) {
+        cameraArg = { deviceId: { exact: selectedCameraId } };
+      }
 
       try {
         await scanner.start(
@@ -268,8 +296,23 @@
         listCameras();
         statusEl.textContent = "Camera running. Point at the serial barcode or QR code.";
       } catch (err) {
-        scanning = false;
-        statusEl.textContent = "Camera error: " + err;
+        console.warn("Retrying with standard environment camera due to: ", err);
+        // Fallback option if the specific device ID fails on iOS
+        try {
+          await scanner.start(
+            { facingMode: "environment" },
+            config,
+            (text) => {
+              lastRawEl.textContent = text;
+              handleScan(text);
+            },
+            () => {}
+          );
+          statusEl.textContent = "Camera running (Default rear lens). Point at barcode.";
+        } catch (retryErr) {
+          scanning = false;
+          statusEl.textContent = "Camera error: " + retryErr;
+        }
       }
     }
 
@@ -432,7 +475,6 @@
     downloadBtn.addEventListener("click", downloadCSV);
     clearBtn.addEventListener("click", clearTable);
 
-    // Initial setup on script run
     pendingRow = createRow();
     updateModeIndicator();
     updateScanModeUI();
