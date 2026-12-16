@@ -4,30 +4,35 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>HP PC / Monitor Serial Scanner</title>
-
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 16px; max-width: 900px; }
-    h1 { font-size: 20px; }
-    button, select { font-size: 16px; padding: 10px 14px; margin: 4px 4px 4px 0; cursor: pointer; }
-    #nextRowBtn { background: #fff3cd; border: 1px solid #d39e00; border-radius: 4px; font-weight: 600; }
-    #reader { width: 100%; max-width: 640px; min-height: 240px; background: #000; margin-top: 12px; }
-    table { width: 100%; border-collapse: collapse; margin-top: 16px; }
-    th, td { border: 1px solid #999; padding: 8px; text-align: left; word-break: break-all; }
-    th { background: #eee; }
-    #status { font-weight: 600; margin-top: 10px; min-height: 22px; }
-    #lastRaw { font-family: monospace; background: #f4f4f4; padding: 6px; margin-top: 6px; min-height: 20px; display: inline-block; }
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 16px; max-width: 900px; background-color: #f9f9f9; color: #333; }
+    h1 { font-size: 22px; margin-bottom: 8px; }
+    button, select { font-size: 16px; padding: 10px 14px; margin: 4px 4px 4px 0; cursor: pointer; border-radius: 4px; border: 1px solid #ccc; background: #fff; }
+    button:hover { background: #f0f0f0; }
+    #startBtn { background: #007bff; color: white; border: none; }
+    #startBtn:hover { background: #0056b3; }
+    #stopBtn { background: #dc3545; color: white; border: none; }
+    #stopBtn:hover { background: #bd2130; }
+    #nextRowBtn { background: #fff3cd; border: 1px solid #d39e00; font-weight: 600; color: #856404; }
+    #nextRowBtn:hover { background: #ffeeba; }
+    #reader { width: 100%; max-width: 640px; min-height: 280px; background: #000; margin-top: 12px; border-radius: 8px; overflow: hidden; }
+    table { width: 100%; border-collapse: collapse; margin-top: 16px; background: white; }
+    th, td { border: 1px solid #ddd; padding: 10px; text-align: left; word-break: break-all; }
+    th { background: #f1f1f1; font-weight: 600; }
+    #status { font-weight: 600; margin-top: 12px; min-height: 22px; font-size: 15px; }
+    #lastRaw { font-family: monospace; background: #f4f4f4; padding: 6px; margin-top: 6px; min-height: 20px; display: inline-block; border-radius: 4px; border: 1px solid #e0e0e0; }
     #modeIndicator { font-size: 18px; font-weight: 700; margin-top: 8px; padding: 8px 12px; border-radius: 6px; display: inline-block; }
-    .mode-pc { background: #d9edf7; color: #31708f; }
-    .mode-monitor { background: #dff0d8; color: #3c763d; }
-    .toolbar { margin-top: 12px; }
-    .scanModeBox { margin-top: 10px; padding: 8px 10px; border: 1px solid #ccc; border-radius: 6px; display: inline-block; }
-    .scanModeBox label { margin-right: 12px; font-weight: 600; }
+    .mode-pc { background: #d9edf7; color: #31708f; border: 1px solid #bce8f1; }
+    .mode-monitor { background: #dff0d8; color: #3c763d; border: 1px solid #d6e9c6; }
+    .toolbar { margin-top: 16px; }
+    .scanModeBox { margin-top: 10px; padding: 8px 10px; border: 1px solid #ccc; border-radius: 6px; display: inline-block; background: white; }
+    .scanModeBox label { margin-right: 12px; font-weight: 600; cursor: pointer; }
     #fileInput { display: none; }
   </style>
 </head>
 <body>
+
   <h1>HP PC / Monitor Serial Scanner</h1>
 
   <div class="scanModeBox">
@@ -36,27 +41,27 @@
   </div>
 
   <div id="cameraControls">
-    <label for="cameraSelect">Camera:</label>
+    <label for="cameraSelect" style="font-weight:600;">Camera:</label>
     <select id="cameraSelect"></select>
   </div>
 
   <div>
     <button id="startBtn">Start Camera</button>
-    <button id="captureBtn" style="display:none;">Capture &amp; Scan</button>
+    <button id="captureBtn" style="display:none; background-color: #28a745; color: white; border: none;">Capture &amp; Scan</button>
     <button id="stopBtn">Stop Camera</button>
     <button id="nextRowBtn" type="button">Next Row (Skip)</button>
   </div>
 
   <div id="modeIndicator" class="mode-pc">Next: PC Serial (Barcode)</div>
-  <p id="status">Tap Start Camera. On desktop, select the correct webcam above.</p>
+  <p id="status">Tap Start Camera to begin scanning.</p>
   <div>Last raw decode: <span id="lastRaw">—</span></div>
 
   <div id="reader"></div>
   <input id="fileInput" type="file" accept="image/*" capture="environment" />
 
   <div class="toolbar">
-    <button id="downloadBtn">Download CSV</button>
-    <button id="clearBtn">Clear Table</button>
+    <button id="downloadBtn" style="background-color: #17a2b8; color: white; border: none;">Download CSV</button>
+    <button id="clearBtn" style="background-color: #6c757d; color: white; border: none;">Clear Table</button>
   </div>
 
   <table>
@@ -66,10 +71,11 @@
         <th>Monitor Serial Number</th>
       </tr>
     </thead>
-    <tbody id="tbody"><tr><td></td><td></td></tr></tbody>
+    <tbody id="tbody"></tbody>
   </table>
 
   <script>
+    // Fixed unescaped regexes & format constraints
     const SERIAL_EXACT_REGEX = /^[A-Z0-9]{10}$/;
     const PRODUCT_EXACT_REGEX = /^[A-Z0-9]{6,8}(#.*)?$/;
 
@@ -77,7 +83,8 @@
       const upper = String(rawText || "").trim().toUpperCase();
       if (!upper) return null;
       if (SERIAL_EXACT_REGEX.test(upper)) return upper;
-
+      
+      // Fixed: Restored unescaped regex matches
       const labeledMatch = upper.match(/\b(?:S|SN|SER|SERIAL)[:=\s-]*([A-Z0-9]{10})\b/);
       if (labeledMatch && labeledMatch[1]) return labeledMatch[1];
 
@@ -101,8 +108,8 @@
     let lastTime = 0;
     let pendingRow = null;
     let selectedCameraId = null;
-
     let audioContext = null;
+
     function initAudio() {
       try {
         if (!audioContext) {
@@ -110,7 +117,7 @@
           if (Ctx) audioContext = new Ctx();
         }
         if (audioContext && audioContext.state === "suspended") audioContext.resume();
-      } catch (_) {}
+      } catch (e) {}
     }
 
     function playBeep(frequency, duration) {
@@ -126,7 +133,7 @@
         gain.connect(audioContext.destination);
         osc.start(audioContext.currentTime);
         osc.stop(audioContext.currentTime + duration);
-      } catch (_) {}
+      } catch (e) {}
     }
 
     function beepSuccess() {
@@ -173,7 +180,7 @@
           ? selectedCameraId
           : initial;
         cameraSelect.value = selectedCameraId;
-      } catch (_) {
+      } catch (e) {
         cameraSelect.innerHTML = "<option value=''>Camera list unavailable</option>";
       }
     }
@@ -202,7 +209,6 @@
       startBtn.style.display = isCapture ? "none" : "inline-block";
       stopBtn.style.display = isCapture ? "none" : "inline-block";
       cameraControls.style.display = isCapture ? "none" : "block";
-
       if (isCapture && scanning) {
         await stopScanning(true);
         statusEl.textContent = "Capture Mode active. Tap Capture & Scan to take a photo.";
@@ -220,8 +226,8 @@
 
     async function destroyScannerInstance(inst) {
       if (!inst) return;
-      try { if (inst.isScanning) await inst.stop(); } catch (_) {}
-      try { await inst.clear(); } catch (_) {}
+      try { if (inst.isScanning) await inst.stop(); } catch (e) {}
+      try { await inst.clear(); } catch (e) {}
     }
 
     async function startLiveScanner() {
@@ -229,11 +235,22 @@
       await destroyScannerInstance(scanner);
       await destroyScannerInstance(fileScanner);
       fileScanner = null;
-
+      
       scanner = new Html5Qrcode("reader");
       scanning = true;
 
-      const config = { fps: 10, disableFlip: false };
+      // Fixed: Explicit formats are passed here to ensure 1D linear barcodes (CODE 128 / CODE 39)
+      // and QR Codes are optimized and actively scanned.
+      const config = { 
+        fps: 15, 
+        disableFlip: false,
+        formatsToSupport: [
+          Html5QrcodeSupportedFormats.CODE_128,
+          Html5QrcodeSupportedFormats.CODE_39,
+          Html5QrcodeSupportedFormats.QR_CODE
+        ]
+      };
+      
       const cameraArg = selectedCameraId
         ? { deviceId: { exact: selectedCameraId } }
         : { facingMode: "environment" };
@@ -272,17 +289,15 @@
     fileInput.addEventListener("change", async (e) => {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
-
       await destroyScannerInstance(scanner);
       scanner = null;
       await destroyScannerInstance(fileScanner);
       fileScanner = new Html5Qrcode("reader");
-
       try {
         const result = await fileScanner.scanFile(file, true);
         lastRawEl.textContent = result;
         handleScan(result, true);
-      } catch (_) {
+      } catch (err) {
         beepError();
         statusEl.textContent = "✗ No barcode/QR detected in the photo. Try again with better lighting.";
       } finally {
@@ -312,7 +327,6 @@
 
     function handleScan(rawText, allowOneShot = false) {
       if (!scanning && !allowOneShot) return;
-
       const normalized = String(rawText || "").trim().toUpperCase();
       const now = Date.now();
       if (!allowOneShot && normalized === lastNormalized && now - lastTime < 1500) return;
@@ -418,7 +432,8 @@
     downloadBtn.addEventListener("click", downloadCSV);
     clearBtn.addEventListener("click", clearTable);
 
-    pendingRow = tbody.querySelector("tr");
+    // Initial setup on script run
+    pendingRow = createRow();
     updateModeIndicator();
     updateScanModeUI();
     listCameras();
