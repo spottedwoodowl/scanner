@@ -76,15 +76,10 @@
     function extractSerial(rawText) {
       const upper = String(rawText || "").trim().toUpperCase();
       if (!upper) return null;
-
-      if (SERIAL_EXACT_REGEX.test(upper)) {
-        return upper;
-      }
+      if (SERIAL_EXACT_REGEX.test(upper)) return upper;
 
       const labeledMatch = upper.match(/\b(?:S|SN|SER|SERIAL)[:=\s-]*([A-Z0-9]{10})\b/);
-      if (labeledMatch && labeledMatch[1]) {
-        return labeledMatch[1];
-      }
+      if (labeledMatch && labeledMatch[1]) return labeledMatch[1];
 
       const tokens = upper.split(/[^A-Z0-9]+/).filter(Boolean);
       const candidate = tokens.find(t => SERIAL_EXACT_REGEX.test(t));
@@ -114,9 +109,7 @@
           const Ctx = window.AudioContext || window.webkitAudioContext;
           if (Ctx) audioContext = new Ctx();
         }
-        if (audioContext && audioContext.state === "suspended") {
-          audioContext.resume();
-        }
+        if (audioContext && audioContext.state === "suspended") audioContext.resume();
       } catch (_) {}
     }
 
@@ -156,6 +149,8 @@
     const cameraControls = document.getElementById("cameraControls");
     const fileInput = document.getElementById("fileInput");
     const cameraSelect = document.getElementById("cameraSelect");
+    const downloadBtn = document.getElementById("downloadBtn");
+    const clearBtn = document.getElementById("clearBtn");
 
     async function listCameras() {
       try {
@@ -225,14 +220,8 @@
 
     async function destroyScannerInstance(inst) {
       if (!inst) return;
-      try {
-        if (inst.isScanning) {
-          await inst.stop();
-        }
-      } catch (_) {}
-      try {
-        await inst.clear();
-      } catch (_) {}
+      try { if (inst.isScanning) await inst.stop(); } catch (_) {}
+      try { await inst.clear(); } catch (_) {}
     }
 
     async function startLiveScanner() {
@@ -244,11 +233,7 @@
       scanner = new Html5Qrcode("reader");
       scanning = true;
 
-      const config = {
-        fps: 10,
-        disableFlip: false
-      };
-
+      const config = { fps: 10, disableFlip: false };
       const cameraArg = selectedCameraId
         ? { deviceId: { exact: selectedCameraId } }
         : { facingMode: "environment" };
@@ -275,9 +260,7 @@
       scanning = false;
       await destroyScannerInstance(scanner);
       scanner = null;
-      if (!silent) {
-        statusEl.textContent = "Camera stopped.";
-      }
+      if (!silent) statusEl.textContent = "Camera stopped.";
     }
 
     captureBtn.addEventListener("click", () => {
@@ -320,11 +303,8 @@
       } else {
         pendingRow = createRow();
       }
-
-      // Reset duplicate debounce so the next scan isn't blocked right away
       lastNormalized = "";
       lastTime = 0;
-
       currentMode = "computer";
       updateModeIndicator();
       statusEl.textContent = "Skipped to next row. Ready for PC Serial (Barcode).";
@@ -335,9 +315,7 @@
 
       const normalized = String(rawText || "").trim().toUpperCase();
       const now = Date.now();
-      if (!allowOneShot && normalized === lastNormalized && now - lastTime < 1500) {
-        return;
-      }
+      if (!allowOneShot && normalized === lastNormalized && now - lastTime < 1500) return;
       lastNormalized = normalized;
       lastTime = now;
 
