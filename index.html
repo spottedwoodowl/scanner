@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Computer / Monitor Serial Scanner</title>
+  <title>HP PC / Monitor Serial Scanner</title>
 
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 
@@ -55,15 +55,15 @@
   </style>
 </head>
 <body>
-  <h1>Serial Number Scanner</h1>
+  <h1>HP PC / Monitor Serial Scanner</h1>
 
   <div>
     <button id="startBtn">Start Scanning</button>
     <button id="stopBtn">Stop Camera</button>
   </div>
 
-  <div id="modeIndicator" class="mode-pc">Next: PC Serial</div>
-  <p id="status">Tap Start Scanning, then point the camera at the PC barcode.</p>
+  <div id="modeIndicator" class="mode-pc">Next: PC Serial (Barcode)</div>
+  <p id="status">Tap Start Scanning, then scan the PC Serial barcode (top barcode, not Product No.).</p>
 
   <div id="reader"></div>
 
@@ -80,21 +80,22 @@
       </tr>
     </thead>
     <tbody id="tbody">
-      <tr>
-        <td></td>
-        <td></td>
-      </tr>
+      <tr><td></td><td></td></tr>
     </tbody>
   </table>
 
   <script>
-    // ===== Validation rule =====
-    // Both PC and Monitor serials are 10 alphanumeric characters.
-    // Examples: 4CE628BGTD, 1H36040MNX
+    // Both PC Serial and Monitor Serial are exactly 10 alphanumeric characters.
+    // Examples: 4CE628BGTD (PC), 1H36040MNX (Monitor)
     const SERIAL_REGEX = /^[A-Z0-9]{10}$/;
 
     function isValidSerial(text) {
       return SERIAL_REGEX.test(text.trim().toUpperCase());
+    }
+
+    // Product numbers on these labels are shorter (e.g. B04F6AV, 9E0G9UT)
+    function isProductNumber(text) {
+      return /^[A-Z0-9]{6,8}(#.*)?$/.test(text.trim().toUpperCase());
     }
 
     let scanner = null;
@@ -104,7 +105,7 @@
     let lastTime = 0;
     let pendingRow = null;
 
-    // ===== Audio =====
+    // ===== Audio (Web Audio API) =====
     let audioContext = null;
 
     function initAudio() {
@@ -149,10 +150,10 @@
 
     function updateModeIndicator() {
       if (currentMode === "computer") {
-        modeEl.textContent = "Next: PC Serial";
+        modeEl.textContent = "Next: PC Serial (Barcode)";
         modeEl.className = "mode-pc";
       } else {
-        modeEl.textContent = "Next: Monitor Serial";
+        modeEl.textContent = "Next: Monitor Serial (QR Code)";
         modeEl.className = "mode-monitor";
       }
     }
@@ -164,7 +165,7 @@
       scanning = true;
       currentMode = "computer";
       updateModeIndicator();
-      statusEl.textContent = "Camera starting... Point at the PC barcode.";
+      statusEl.textContent = "Camera starting... Point at the PC Serial barcode (upper barcode).";
       startScanner();
     }
 
@@ -185,7 +186,7 @@
           handleScan,
           () => {}
         );
-        statusEl.textContent = "Camera running. Point at the PC barcode.";
+        statusEl.textContent = "Camera running. Point at the PC Serial barcode (upper barcode).";
       } catch (err) {
         statusEl.textContent = "Camera error: " + err;
         scanning = false;
@@ -214,27 +215,41 @@
 
       const cleaned = text.trim().toUpperCase();
 
+      // Reject product numbers explicitly while in PC mode
+      if (currentMode === "computer" && isProductNumber(cleaned) && !isValidSerial(cleaned)) {
+        beepError();
+        statusEl.textContent =
+          "✗ That looks like a Product No. (" + cleaned + "). Move UP to the Serial No. barcode.";
+        return;
+      }
+
+      // Reject product numbers explicitly while in Monitor mode
+      if (currentMode === "monitor" && isProductNumber(cleaned) && !isValidSerial(cleaned)) {
+        beepError();
+        statusEl.textContent =
+          "✗ That looks like a Product No. (" + cleaned + "). Scan the QR code next to Serial No.";
+        return;
+      }
+
       if (!isValidSerial(cleaned)) {
         beepError();
         statusEl.textContent =
-          "✗ Invalid format (must be 10 alphanumeric chars): " + cleaned;
+          "✗ Invalid serial format (must be 10 alphanumeric chars): " + cleaned;
         return;
       }
 
       if (currentMode === "computer") {
         setSlot(0, cleaned);
         beepSuccess();
-        statusEl.textContent = "✓ PC serial accepted: " + cleaned;
+        statusEl.textContent = "✓ PC Serial accepted: " + cleaned + " → Now scan Monitor QR code.";
         currentMode = "monitor";
         updateModeIndicator();
-        statusEl.textContent += " → Now scan the Monitor QR code.";
       } else {
         setSlot(1, cleaned);
         beepSuccess();
-        statusEl.textContent = "✓ Monitor serial accepted: " + cleaned;
+        statusEl.textContent = "✓ Monitor Serial accepted: " + cleaned + " → Now scan next PC Serial.";
         currentMode = "computer";
         updateModeIndicator();
-        statusEl.textContent += " → Now scan the next PC barcode.";
       }
     }
 
