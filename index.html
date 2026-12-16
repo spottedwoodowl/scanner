@@ -8,79 +8,49 @@
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 
   <style>
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-      margin: 16px;
-      max-width: 900px;
-    }
-    h1 { font-size: 22px; }
-    button {
-      font-size: 16px;
-      padding: 10px 14px;
-      margin: 4px 4px 4px 0;
-    }
-    #reader {
-      width: 100%;
-      max-width: 420px;
-      margin-top: 12px;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-top: 16px;
-    }
-    th, td {
-      border: 1px solid #999;
-      padding: 8px;
-      text-align: left;
-      word-break: break-all;
-    }
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 16px; max-width: 900px; }
+    h1 { font-size: 20px; }
+    button, select { font-size: 16px; padding: 10px 14px; margin: 4px 4px 4px 0; }
+    #reader { width: 100%; max-width: 640px; min-height: 300px; background: #000; margin-top: 12px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 16px; }
+    th, td { border: 1px solid #999; padding: 8px; text-align: left; word-break: break-all; }
     th { background: #eee; }
-    #status {
-      font-weight: 600;
-      margin-top: 10px;
-      min-height: 22px;
-    }
-    #modeIndicator {
-      font-size: 18px;
-      font-weight: 700;
-      margin-top: 8px;
-      padding: 8px 12px;
-      border-radius: 6px;
-      display: inline-block;
-    }
+    #status { font-weight: 600; margin-top: 10px; min-height: 22px; }
+    #lastRaw { font-family: monospace; background: #f4f4f4; padding: 6px; margin-top: 6px; min-height: 20px; }
+    #modeIndicator { font-size: 18px; font-weight: 700; margin-top: 8px; padding: 8px 12px; border-radius: 6px; display: inline-block; }
     .mode-pc { background: #d9edf7; color: #31708f; }
     .mode-monitor { background: #dff0d8; color: #3c763d; }
     .toolbar { margin-top: 12px; }
-    .scanModeBox {
-      margin-top: 10px;
-      padding: 8px 10px;
-      border: 1px solid #ccc;
-      border-radius: 6px;
-      display: inline-block;
-    }
+    .scanModeBox { margin-top: 10px; padding: 8px 10px; border: 1px solid #ccc; border-radius: 6px; display: inline-block; }
     .scanModeBox label { margin-right: 12px; font-weight: 600; }
-    #captureBtn { display: none; }
+    #fileInput { display: none; }
   </style>
 </head>
 <body>
   <h1>HP PC / Monitor Serial Scanner</h1>
 
   <div class="scanModeBox">
-    <label><input type="radio" name="scanMode" value="live" checked /> Live Mode (Continuous)</label>
-    <label><input type="radio" name="scanMode" value="capture" /> Camera Capture Mode (One Shot)</label>
+    <label><input type="radio" name="scanMode" value="live" checked /> Live Mode</label>
+    <label><input type="radio" name="scanMode" value="capture" /> Capture Mode (One Shot)</label>
+  </div>
+
+  <div>
+    <label>Camera:</label>
+    <select id="cameraSelect"></select>
   </div>
 
   <div>
     <button id="startBtn">Start Camera</button>
-    <button id="captureBtn">Capture & Scan</button>
+    <button id="captureBtn" style="display:none;">Capture & Scan</button>
     <button id="stopBtn">Stop Camera</button>
   </div>
 
   <div id="modeIndicator" class="mode-pc">Next: PC Serial (Barcode)</div>
-  <p id="status">Tap Start Camera, then point at the PC Serial barcode (top barcode, not Product No.).</p>
+  <p id="status">Tap Start Camera. On desktop, select the correct webcam above.</p>
+  <div>Last raw decode: <span id="lastRaw">—</span></div>
 
   <div id="reader"></div>
+  <input id="fileInput" type="file" accept="image/*" capture="environment" />
 
   <div class="toolbar">
     <button id="downloadBtn">Download CSV</button>
@@ -94,29 +64,23 @@
         <th>Monitor Serial Number</th>
       </tr>
     </thead>
-    <tbody id="tbody">
-      <tr><td></td><td></td></tr>
-    </tbody>
+    <tbody id="tbody"><tr><td></td><td></td></tr></tbody>
   </table>
 
   <script>
     const SERIAL_REGEX = /^[A-Z0-9]{10}$/;
-    function isValidSerial(text) {
-      return SERIAL_REGEX.test(text.trim().toUpperCase());
-    }
-    function isProductNumber(text) {
-      return /^[A-Z0-9]{6,8}(#.*)?$/.test(text.trim().toUpperCase());
-    }
+    function isValidSerial(text) { return SERIAL_REGEX.test(text.trim().toUpperCase()); }
+    function isProductNumber(text) { return /^[A-Z0-9]{6,8}(#.*)?$/.test(text.trim().toUpperCase()); }
 
     let scanner = null;
     let scanning = false;
-    let scanMode = "live"; // "live" or "capture"
-    let currentMode = "computer"; // "computer" or "monitor"
+    let scanMode = "live";
+    let currentMode = "computer";
     let lastText = "";
     let lastTime = 0;
     let pendingRow = null;
+    let selectedCameraId = null;
 
-    // Audio
     let audioContext = null;
     function initAudio() {
       if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
@@ -135,18 +99,43 @@
       osc.start(audioContext.currentTime);
       osc.stop(audioContext.currentTime + duration);
     }
-    function beepSuccess() {
-      playBeep(1000, 0.12);
-      setTimeout(() => playBeep(1000, 0.12), 180);
-    }
-    function beepError() {
-      playBeep(300, 0.4);
-    }
+    function beepSuccess() { playBeep(1000, 0.12); setTimeout(() => playBeep(1000, 0.12), 180); }
+    function beepError() { playBeep(300, 0.4); }
 
     const statusEl = document.getElementById("status");
+    const lastRawEl = document.getElementById("lastRaw");
     const modeEl = document.getElementById("modeIndicator");
     const tbody = document.getElementById("tbody");
     const captureBtn = document.getElementById("captureBtn");
+    const fileInput = document.getElementById("fileInput");
+    const cameraSelect = document.getElementById("cameraSelect");
+
+    async function listCameras() {
+      try {
+        const devices = await Html5Qrcode.getCameras();
+        cameraSelect.innerHTML = "";
+        if (!devices || devices.length === 0) {
+          cameraSelect.innerHTML = "<option value=''>No camera found</option>";
+          return;
+        }
+        devices.forEach((d, i) => {
+          const opt = document.createElement("option");
+          opt.value = d.id;
+          opt.textContent = d.label || ("Camera " + (i + 1));
+          cameraSelect.appendChild(opt);
+        });
+        // Prefer rear camera if present
+        const rear = devices.find(d => /back|rear|environment/i.test(d.label || ""));
+        selectedCameraId = rear ? rear.id : devices[0].id;
+        cameraSelect.value = selectedCameraId;
+      } catch (e) {
+        cameraSelect.innerHTML = "<option value=''>Camera list unavailable</option>";
+      }
+    }
+
+    cameraSelect.addEventListener("change", function () {
+      selectedCameraId = this.value || null;
+    });
 
     function updateModeIndicator() {
       if (currentMode === "computer") {
@@ -159,25 +148,16 @@
     }
 
     function updateScanModeUI() {
-      if (scanMode === "capture") {
-        captureBtn.style.display = "inline-block";
-      } else {
-        captureBtn.style.display = "none";
-      }
+      captureBtn.style.display = scanMode === "capture" ? "inline-block" : "none";
     }
 
-    document.querySelectorAll('input[name="scanMode"]').forEach(function (el) {
+    document.querySelectorAll('input[name="scanMode"]').forEach(el => {
       el.addEventListener("change", function () {
         scanMode = this.value;
         updateScanModeUI();
-        if (scanning) {
-          // Restart scanner to apply new mode
-          restartScanner();
-        }
       });
     });
 
-    // ===== Start / Stop =====
     function startScanning() {
       initAudio();
       if (scanning) return;
@@ -189,87 +169,63 @@
     }
 
     async function startScanner() {
-      if (scanner) {
-        try { await scanner.stop(); scanner.clear(); } catch (e) {}
-      }
+      if (scanner) { try { await scanner.stop(); scanner.clear(); } catch(e) {} }
       scanner = new Html5Qrcode("reader");
 
-      // In live mode: fps 10 + continuous callback
-      // In capture mode: still show preview; disable continuous scanning callback
+      // NO qrbox: let the whole camera frame be scanned
       const config = {
         fps: 10,
-        qrbox: { width: 280, height: 180 }
+        disableFlip: false
       };
+
+      const cameraArg = selectedCameraId
+        ? { deviceId: { exact: selectedCameraId } }
+        : { facingMode: "environment" };
 
       try {
         await scanner.start(
-          { facingMode: "environment" },
+          cameraArg,
           config,
-          scanMode === "live" ? handleScan : () => {},
+          (text) => {
+            lastRawEl.textContent = text;
+            if (scanMode === "live") handleScan(text);
+          },
           () => {}
         );
-        statusEl.textContent = scanMode === "live"
-          ? "Live mode running. Point at the PC Serial barcode."
-          : "Capture mode running. Frame the code, then tap Capture & Scan.";
+        statusEl.textContent = "Camera running. Point at the serial barcode. Fill the frame.";
       } catch (err) {
         statusEl.textContent = "Camera error: " + err;
         scanning = false;
       }
     }
 
-    async function restartScanner() {
-      if (!scanning) return;
-      await startScanner();
-    }
-
     async function stopScanning() {
       scanning = false;
-      if (scanner) {
-        try { await scanner.stop(); scanner.clear(); } catch (e) {}
-      }
+      if (scanner) { try { await scanner.stop(); scanner.clear(); } catch(e) {} }
       statusEl.textContent = "Camera stopped.";
     }
 
-    // ===== Capture one frame and decode =====
-    async function captureAndScan() {
-      if (!scanner || !scanning) {
-        statusEl.textContent = "Start the camera first.";
-        return;
+    captureBtn.addEventListener("click", () => {
+      fileInput.value = "";
+      fileInput.click();
+    });
+
+    fileInput.addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const tempScanner = new Html5Qrcode("reader");
+        const result = await tempScanner.scanFile(file, false);
+        lastRawEl.textContent = result;
+        handleScan(result);
+      } catch (err) {
+        beepError();
+        statusEl.textContent = "✗ No barcode/QR detected in the photo. Try again.";
       }
+    });
 
-      // html5-qrcode exposes a static capture method via Html5Qrcode
-      // We'll grab a frame from the underlying video element.
-      const video = document.querySelector("#reader video");
-      if (!video) {
-        statusEl.textContent = "No camera preview found.";
-        return;
-      }
-
-      // Draw the current video frame to a canvas
-      const canvas = document.createElement("canvas");
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      const ctx = canvas.getContext("2d");
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-      // Use Html5Qrcode.scanFile with a blob from the canvas
-      canvas.toBlob(async function (blob) {
-        const file = new File([blob], "capture.png", { type: "image/png" });
-        try {
-          const tempScanner = new Html5Qrcode("reader");
-          const result = await tempScanner.scanFile(file, false);
-          handleScan(result);
-        } catch (err) {
-          beepError();
-          statusEl.textContent = "✗ No barcode/QR detected in the captured frame. Try again.";
-        }
-      }, "image/png");
-    }
-
-    // ===== Scan handler =====
     function handleScan(text) {
       if (!scanning) return;
-
       const now = Date.now();
       if (text === lastText && now - lastTime < 1500) return;
       lastText = text;
@@ -279,41 +235,35 @@
 
       if (currentMode === "computer" && isProductNumber(cleaned) && !isValidSerial(cleaned)) {
         beepError();
-        statusEl.textContent =
-          "✗ That looks like a Product No. (" + cleaned + "). Move UP to the Serial No. barcode.";
+        statusEl.textContent = "✗ Product No. (" + cleaned + "). Move UP to Serial No. barcode.";
         return;
       }
-
       if (currentMode === "monitor" && isProductNumber(cleaned) && !isValidSerial(cleaned)) {
         beepError();
-        statusEl.textContent =
-          "✗ That looks like a Product No. (" + cleaned + "). Scan the QR code next to Serial No.";
+        statusEl.textContent = "✗ Product No. (" + cleaned + "). Scan the QR code next to Serial No.";
         return;
       }
-
       if (!isValidSerial(cleaned)) {
         beepError();
-        statusEl.textContent =
-          "✗ Invalid serial format (must be 10 alphanumeric chars): " + cleaned;
+        statusEl.textContent = "✗ Invalid serial format: " + cleaned;
         return;
       }
 
       if (currentMode === "computer") {
         setSlot(0, cleaned);
         beepSuccess();
-        statusEl.textContent = "✓ PC Serial accepted: " + cleaned + " → Now scan Monitor QR code.";
+        statusEl.textContent = "✓ PC Serial accepted: " + cleaned + " → Scan Monitor QR.";
         currentMode = "monitor";
         updateModeIndicator();
       } else {
         setSlot(1, cleaned);
         beepSuccess();
-        statusEl.textContent = "✓ Monitor Serial accepted: " + cleaned + " → Now scan next PC Serial.";
+        statusEl.textContent = "✓ Monitor Serial accepted: " + cleaned + " → Scan next PC Serial.";
         currentMode = "computer";
         updateModeIndicator();
       }
     }
 
-    // ===== Row pairing =====
     function createRow() {
       const tr = document.createElement("tr");
       tr.innerHTML = "<td></td><td></td>";
@@ -337,30 +287,24 @@
       }
     }
 
-    // ===== CSV export =====
     function escapeCSV(value) {
       const s = String(value);
-      if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
-      return s;
+      return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
     }
 
     function downloadCSV() {
       const lines = [["Computer Serial Number", "Monitor Serial Number"]];
-      tbody.querySelectorAll("tr").forEach(function (tr) {
-        const computer = tr.children[0].textContent.trim();
-        const monitor = tr.children[1].textContent.trim();
-        if (computer || monitor) lines.push([computer, monitor]);
+      tbody.querySelectorAll("tr").forEach(tr => {
+        const c = tr.children[0].textContent.trim();
+        const m = tr.children[1].textContent.trim();
+        if (c || m) lines.push([c, m]);
       });
-      const csv = lines.map(function (row) {
-        return row.map(escapeCSV).join(",");
-      }).join("\r\n");
-
+      const csv = lines.map(r => r.map(escapeCSV).join(",")).join("\r\n");
       const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-      a.download = "serials-" + stamp + ".csv";
+      a.download = "serials-" + new Date().toISOString().slice(0,19).replace(/[:T]/g,"-") + ".csv";
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -374,16 +318,15 @@
       statusEl.textContent = "Table cleared.";
     }
 
-    // ===== Buttons =====
     document.getElementById("startBtn").addEventListener("click", startScanning);
     document.getElementById("stopBtn").addEventListener("click", stopScanning);
-    document.getElementById("captureBtn").addEventListener("click", captureAndScan);
     document.getElementById("downloadBtn").addEventListener("click", downloadCSV);
     document.getElementById("clearBtn").addEventListener("click", clearTable);
 
     pendingRow = tbody.querySelector("tr");
     updateModeIndicator();
     updateScanModeUI();
+    listCameras();
   </script>
 </body>
 </html>
