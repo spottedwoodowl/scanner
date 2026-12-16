@@ -41,6 +41,16 @@
       margin-top: 10px;
       min-height: 22px;
     }
+    #modeIndicator {
+      font-size: 18px;
+      font-weight: 700;
+      margin-top: 8px;
+      padding: 8px 12px;
+      border-radius: 6px;
+      display: inline-block;
+    }
+    .mode-pc { background: #d9edf7; color: #31708f; }
+    .mode-monitor { background: #dff0d8; color: #3c763d; }
     .toolbar { margin-top: 12px; }
   </style>
 </head>
@@ -48,12 +58,12 @@
   <h1>Serial Number Scanner</h1>
 
   <div>
-    <button id="modeComputer">Scan Computer Serial</button>
-    <button id="modeMonitor">Scan Monitor Serial</button>
+    <button id="startBtn">Start Scanning</button>
     <button id="stopBtn">Stop Camera</button>
   </div>
 
-  <p id="status">Choose a target, then the camera will start.</p>
+  <div id="modeIndicator" class="mode-pc">Next: PC Serial</div>
+  <p id="status">Tap Start Scanning, then point the camera at the PC barcode.</p>
 
   <div id="reader"></div>
 
@@ -78,29 +88,87 @@
   </table>
 
   <script>
+    // ===== Validation rule =====
+    // Both PC and Monitor serials are 10 alphanumeric characters.
+    // Examples: 4CE628BGTD, 1H36040MNX
+    const SERIAL_REGEX = /^[A-Z0-9]{10}$/;
+
+    function isValidSerial(text) {
+      return SERIAL_REGEX.test(text.trim().toUpperCase());
+    }
+
     let scanner = null;
-    let currentMode = null;
+    let scanning = false;
+    let currentMode = "computer"; // "computer" or "monitor"
     let lastText = "";
     let lastTime = 0;
     let pendingRow = null;
 
+    // ===== Audio =====
+    let audioContext = null;
+
+    function initAudio() {
+      if (!audioContext) {
+        audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (audioContext.state === "suspended") {
+        audioContext.resume();
+      }
+    }
+
+    function playBeep(frequency, duration) {
+      if (!audioContext) return;
+      const osc = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(frequency, audioContext.currentTime);
+      gain.gain.setValueAtTime(1, audioContext.currentTime);
+      gain.gain.exponentialRampToValueAtTime(
+        0.001,
+        audioContext.currentTime + duration
+      );
+      osc.connect(gain);
+      gain.connect(audioContext.destination);
+      osc.start(audioContext.currentTime);
+      osc.stop(audioContext.currentTime + duration);
+    }
+
+    function beepSuccess() {
+      playBeep(1000, 0.12);
+      setTimeout(() => playBeep(1000, 0.12), 180);
+    }
+
+    function beepError() {
+      playBeep(300, 0.4);
+    }
+
+    // ===== DOM =====
     const statusEl = document.getElementById("status");
+    const modeEl = document.getElementById("modeIndicator");
     const tbody = document.getElementById("tbody");
 
-    // ---- scanning ----
+    function updateModeIndicator() {
+      if (currentMode === "computer") {
+        modeEl.textContent = "Next: PC Serial";
+        modeEl.className = "mode-pc";
+      } else {
+        modeEl.textContent = "Next: Monitor Serial";
+        modeEl.className = "mode-monitor";
+      }
+    }
 
-    function setMode(mode) {
-      currentMode = mode;
-      statusEl.textContent =
-        mode === "computer"
-          ? "Mode: Computer serial. Camera starting..."
-          : "Mode: Monitor serial. Camera starting...";
+    // ===== Start / Stop =====
+    function startScanning() {
+      initAudio();
+      if (scanning) return;
+      scanning = true;
+      currentMode = "computer";
+      updateModeIndicator();
+      statusEl.textContent = "Camera starting... Point at the PC barcode.";
       startScanner();
     }
 
     async function startScanner() {
-      if (!currentMode) return;
-
       if (scanner) {
         try {
           await scanner.stop();
@@ -117,29 +185,60 @@
           handleScan,
           () => {}
         );
-        statusEl.textContent += " Camera running.";
+        statusEl.textContent = "Camera running. Point at the PC barcode.";
       } catch (err) {
         statusEl.textContent = "Camera error: " + err;
+        scanning = false;
       }
     }
 
+    async function stopScanning() {
+      scanning = false;
+      if (scanner) {
+        try {
+          await scanner.stop();
+          scanner.clear();
+        } catch (e) {}
+      }
+      statusEl.textContent = "Camera stopped.";
+    }
+
+    // ===== Scan handler =====
     function handleScan(text) {
+      if (!scanning) return;
+
       const now = Date.now();
       if (text === lastText && now - lastTime < 1500) return;
       lastText = text;
       lastTime = now;
 
+      const cleaned = text.trim().toUpperCase();
+
+      if (!isValidSerial(cleaned)) {
+        beepError();
+        statusEl.textContent =
+          "✗ Invalid format (must be 10 alphanumeric chars): " + cleaned;
+        return;
+      }
+
       if (currentMode === "computer") {
-        setSlot(0, text);
-        statusEl.textContent = "Scanned computer serial: " + text;
-      } else if (currentMode === "monitor") {
-        setSlot(1, text);
-        statusEl.textContent = "Scanned monitor serial: " + text;
+        setSlot(0, cleaned);
+        beepSuccess();
+        statusEl.textContent = "✓ PC serial accepted: " + cleaned;
+        currentMode = "monitor";
+        updateModeIndicator();
+        statusEl.textContent += " → Now scan the Monitor QR code.";
+      } else {
+        setSlot(1, cleaned);
+        beepSuccess();
+        statusEl.textContent = "✓ Monitor serial accepted: " + cleaned;
+        currentMode = "computer";
+        updateModeIndicator();
+        statusEl.textContent += " → Now scan the next PC barcode.";
       }
     }
 
-    // ---- row pairing logic ----
-
+    // ===== Row pairing =====
     function createRow() {
       const tr = document.createElement("tr");
       tr.innerHTML = "<td></td><td></td>";
@@ -148,9 +247,12 @@
     }
 
     function setSlot(slotIndex, text) {
-      // Use the pending row if it exists and that slot is empty.
       let tr = pendingRow;
-      if (!tr || tr.dataset.complete === "1" || tr.children[slotIndex].textContent.trim() !== "") {
+      if (
+        !tr ||
+        tr.dataset.complete === "1" ||
+        tr.children[slotIndex].textContent.trim() !== ""
+      ) {
         tr = createRow();
       }
 
@@ -161,16 +263,13 @@
 
       if (computer && monitor) {
         tr.dataset.complete = "1";
-        pendingRow = null;
-        // Start a fresh empty row so it's ready for the next scan.
         pendingRow = createRow();
       } else {
         pendingRow = tr;
       }
     }
 
-    // ---- CSV export ----
-
+    // ===== CSV export =====
     function escapeCSV(value) {
       const s = String(value);
       if (/[",\n\r]/.test(s)) {
@@ -191,16 +290,22 @@
       });
 
       const csv = lines
-        .map(function (row) { return row.map(escapeCSV).join(","); })
+        .map(function (row) {
+          return row.map(escapeCSV).join(",");
+        })
         .join("\r\n");
 
-      // BOM so Excel opens UTF-8 correctly.
-      const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+      const blob = new Blob(["\uFEFF" + csv], {
+        type: "text/csv;charset=utf-8;"
+      });
       const url = URL.createObjectURL(blob);
 
       const a = document.createElement("a");
       a.href = url;
-      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+      const stamp = new Date()
+        .toISOString()
+        .slice(0, 19)
+        .replace(/[:T]/g, "-");
       a.download = "serials-" + stamp + ".csv";
       document.body.appendChild(a);
       a.click();
@@ -210,39 +315,22 @@
       statusEl.textContent = "CSV downloaded.";
     }
 
-    // ---- clear ----
-
+    // ===== Clear =====
     function clearTable() {
       tbody.innerHTML = "";
       pendingRow = createRow();
       statusEl.textContent = "Table cleared.";
     }
 
-    // ---- button wiring ----
-
-    document.getElementById("modeComputer").addEventListener("click", function () {
-      setMode("computer");
-    });
-
-    document.getElementById("modeMonitor").addEventListener("click", function () {
-      setMode("monitor");
-    });
-
-    document.getElementById("stopBtn").addEventListener("click", async function () {
-      if (scanner) {
-        try {
-          await scanner.stop();
-          scanner.clear();
-        } catch (e) {}
-      }
-      statusEl.textContent = "Camera stopped.";
-    });
-
+    // ===== Buttons =====
+    document.getElementById("startBtn").addEventListener("click", startScanning);
+    document.getElementById("stopBtn").addEventListener("click", stopScanning);
     document.getElementById("downloadBtn").addEventListener("click", downloadCSV);
     document.getElementById("clearBtn").addEventListener("click", clearTable);
 
-    // Initialize the pending row.
+    // Initialize
     pendingRow = tbody.querySelector("tr");
+    updateModeIndicator();
   </script>
 </body>
 </html>
