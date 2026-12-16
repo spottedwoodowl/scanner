@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Computer / Monitor Serial Scanner</title>
+
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+      margin: 16px;
+      max-width: 900px;
+    }
+    h1 { font-size: 22px; }
+    button {
+      font-size: 16px;
+      padding: 10px 14px;
+      margin: 4px 4px 4px 0;
+    }
+    #reader {
+      width: 100%;
+      max-width: 420px;
+      margin-top: 12px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 16px;
+    }
+    th, td {
+      border: 1px solid #999;
+      padding: 8px;
+      text-align: left;
+      word-break: break-all;
+    }
+    th { background: #eee; }
+    #status {
+      font-weight: 600;
+      margin-top: 10px;
+      min-height: 22px;
+    }
+    .toolbar { margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <h1>Serial Number Scanner</h1>
+
+  <div>
+    <button id="modeComputer">Scan Computer Serial</button>
+    <button id="modeMonitor">Scan Monitor Serial</button>
+    <button id="stopBtn">Stop Camera</button>
+  </div>
+
+  <p id="status">Choose a target, then the camera will start.</p>
+
+  <div id="reader"></div>
+
+  <div class="toolbar">
+    <button id="downloadBtn">Download CSV</button>
+    <button id="clearBtn">Clear Table</button>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Computer Serial Number</th>
+        <th>Monitor Serial Number</th>
+      </tr>
+    </thead>
+    <tbody id="tbody">
+      <tr>
+        <td></td>
+        <td></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <script>
+    let scanner = null;
+    let currentMode = null;
+    let lastText = "";
+    let lastTime = 0;
+    let pendingRow = null;
+
+    const statusEl = document.getElementById("status");
+    const tbody = document.getElementById("tbody");
+
+    // ---- scanning ----
+
+    function setMode(mode) {
+      currentMode = mode;
+      statusEl.textContent =
+        mode === "computer"
+          ? "Mode: Computer serial. Camera starting..."
+          : "Mode: Monitor serial. Camera starting...";
+      startScanner();
+    }
+
+    async function startScanner() {
+      if (!currentMode) return;
+
+      if (scanner) {
+        try {
+          await scanner.stop();
+          scanner.clear();
+        } catch (e) {}
+      }
+
+      scanner = new Html5Qrcode("reader");
+
+      try {
+        await scanner.start(
+          { facingMode: "environment" },
+          { fps: 10, qrbox: { width: 280, height: 180 } },
+          handleScan,
+          () => {}
+        );
+        statusEl.textContent += " Camera running.";
+      } catch (err) {
+        statusEl.textContent = "Camera error: " + err;
+      }
+    }
+
+    function handleScan(text) {
+      const now = Date.now();
+      if (text === lastText && now - lastTime < 1500) return;
+      lastText = text;
+      lastTime = now;
+
+      if (currentMode === "computer") {
+        setSlot(0, text);
+        statusEl.textContent = "Scanned computer serial: " + text;
+      } else if (currentMode === "monitor") {
+        setSlot(1, text);
+        statusEl.textContent = "Scanned monitor serial: " + text;
+      }
+    }
+
+    // ---- row pairing logic ----
+
+    function createRow() {
+      const tr = document.createElement("tr");
+      tr.innerHTML = "<td></td><td></td>";
+      tbody.appendChild(tr);
+      return tr;
+    }
+
+    function setSlot(slotIndex, text) {
+      // Use the pending row if it exists and that slot is empty.
+      let tr = pendingRow;
+      if (!tr || tr.dataset.complete === "1" || tr.children[slotIndex].textContent.trim() !== "") {
+        tr = createRow();
+      }
+
+      tr.children[slotIndex].textContent = text;
+
+      const computer = tr.children[0].textContent.trim();
+      const monitor = tr.children[1].textContent.trim();
+
+      if (computer && monitor) {
+        tr.dataset.complete = "1";
+        pendingRow = null;
+        // Start a fresh empty row so it's ready for the next scan.
+        pendingRow = createRow();
+      } else {
+        pendingRow = tr;
+      }
+    }
+
+    // ---- CSV export ----
+
+    function escapeCSV(value) {
+      const s = String(value);
+      if (/[",\n\r]/.test(s)) {
+        return '"' + s.replace(/"/g, '""') + '"';
+      }
+      return s;
+    }
+
+    function downloadCSV() {
+      const lines = [["Computer Serial Number", "Monitor Serial Number"]];
+
+      tbody.querySelectorAll("tr").forEach(function (tr) {
+        const computer = tr.children[0].textContent.trim();
+        const monitor = tr.children[1].textContent.trim();
+        if (computer || monitor) {
+          lines.push([computer, monitor]);
+        }
+      });
+
+      const csv = lines
+        .map(function (row) { return row.map(escapeCSV).join(","); })
+        .join("\r\n");
+
+      // BOM so Excel opens UTF-8 correctly.
+      const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+
+      const a = document.createElement("a");
+      a.href = url;
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+      a.download = "serials-" + stamp + ".csv";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      statusEl.textContent = "CSV downloaded.";
+    }
+
+    // ---- clear ----
+
+    function clearTable() {
+      tbody.innerHTML = "";
+      pendingRow = createRow();
+      statusEl.textContent = "Table cleared.";
+    }
+
+    // ---- button wiring ----
+
+    document.getElementById("modeComputer").addEventListener("click", function () {
+      setMode("computer");
+    });
+
+    document.getElementById("modeMonitor").addEventListener("click", function () {
+      setMode("monitor");
+    });
+
+    document.getElementById("stopBtn").addEventListener("click", async function () {
+      if (scanner) {
+        try {
+          await scanner.stop();
+          scanner.clear();
+        } catch (e) {}
+      }
+      statusEl.textContent = "Camera stopped.";
+    });
+
+    document.getElementById("downloadBtn").addEventListener("click", downloadCSV);
+    document.getElementById("clearBtn").addEventListener("click", clearTable);
+
+    // Initialize the pending row.
+    pendingRow = tbody.querySelector("tr");
+  </script>
+</body>
+</html>
