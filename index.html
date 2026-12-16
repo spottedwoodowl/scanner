@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
   <title>HP PC / Monitor Serial Scanner</title>
 
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -10,21 +10,26 @@
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 16px; max-width: 900px; }
     h1 { font-size: 20px; }
-    button, select { font-size: 16px; padding: 10px 14px; margin: 4px 4px 4px 0; cursor: pointer; }
-    #nextRowBtn { background: #fff3cd; border: 1px solid #d39e00; border-radius: 4px; font-weight: 600; }
-    #reader { width: 100%; max-width: 640px; min-height: 240px; background: #000; margin-top: 12px; }
+    button { font-size: 16px; padding: 10px 14px; margin: 4px 4px 4px 0; }
+    #reader { width: 100%; max-width: 640px; min-height: 300px; background: #000; margin-top: 12px; }
     table { width: 100%; border-collapse: collapse; margin-top: 16px; }
     th, td { border: 1px solid #999; padding: 8px; text-align: left; word-break: break-all; }
     th { background: #eee; }
     #status { font-weight: 600; margin-top: 10px; min-height: 22px; }
-    #lastRaw { font-family: monospace; background: #f4f4f4; padding: 6px; margin-top: 6px; min-height: 20px; display: inline-block; }
-    #modeIndicator { font-size: 18px; font-weight: 700; margin-top: 8px; padding: 8px 12px; border-radius: 6px; display: inline-block; }
+    #lastRaw { font-family: monospace; background: #f4f4f4; padding: 6px; margin-top: 6px; min-height: 20px; }
+    #modeIndicator {
+      font-size: 18px; font-weight: 700; margin-top: 8px;
+      padding: 8px 12px; border-radius: 6px; display: inline-block;
+    }
     .mode-pc { background: #d9edf7; color: #31708f; }
     .mode-monitor { background: #dff0d8; color: #3c763d; }
     .toolbar { margin-top: 12px; }
-    .scanModeBox { margin-top: 10px; padding: 8px 10px; border: 1px solid #ccc; border-radius: 6px; display: inline-block; }
+    .scanModeBox {
+      margin-top: 10px; padding: 8px 10px;
+      border: 1px solid #ccc; border-radius: 6px; display: inline-block;
+    }
     .scanModeBox label { margin-right: 12px; font-weight: 600; }
-    #fileInput { display: none; }
+    #fileInput, #hiddenScan { display: none; }
   </style>
 </head>
 <body>
@@ -32,26 +37,21 @@
 
   <div class="scanModeBox">
     <label><input type="radio" name="scanMode" value="live" checked /> Live Mode</label>
-    <label><input type="radio" name="scanMode" value="capture" /> Capture Mode (One Shot)</label>
-  </div>
-
-  <div id="cameraControls">
-    <label for="cameraSelect">Camera:</label>
-    <select id="cameraSelect"></select>
+    <label><input type="radio" name="scanMode" value="capture" /> Capture Mode</label>
   </div>
 
   <div>
     <button id="startBtn">Start Camera</button>
-    <button id="captureBtn" style="display:none;">Capture &amp; Scan</button>
+    <button id="captureBtn" style="display:none;">Capture & Scan</button>
     <button id="stopBtn">Stop Camera</button>
-    <button id="nextRowBtn" type="button">Next Row (Skip)</button>
   </div>
 
   <div id="modeIndicator" class="mode-pc">Next: PC Serial (Barcode)</div>
-  <p id="status">Tap Start Camera. On desktop, select the correct webcam above.</p>
+  <p id="status">Tap Start Camera, allow camera permission, then point at the PC barcode.</p>
   <div>Last raw decode: <span id="lastRaw">—</span></div>
 
   <div id="reader"></div>
+  <div id="hiddenScan"></div>
   <input id="fileInput" type="file" accept="image/*" capture="environment" />
 
   <div class="toolbar">
@@ -66,130 +66,54 @@
         <th>Monitor Serial Number</th>
       </tr>
     </thead>
-    <tbody id="tbody"><tr><td></td><td></td></tr></tbody>
+    <tbody id="tbody">
+      <tr><td></td><td></td></tr>
+    </tbody>
   </table>
 
   <script>
-    const SERIAL_EXACT_REGEX = /^[A-Z0-9]{10}$/;
-    const PRODUCT_EXACT_REGEX = /^[A-Z0-9]{6,8}(#.*)?$/;
-
-    function extractSerial(rawText) {
-      const upper = String(rawText || "").trim().toUpperCase();
-      if (!upper) return null;
-
-      if (SERIAL_EXACT_REGEX.test(upper)) {
-        return upper;
-      }
-
-      const labeledMatch = upper.match(/\b(?:S|SN|SER|SERIAL)[:=\s-]*([A-Z0-9]{10})\b/);
-      if (labeledMatch && labeledMatch[1]) {
-        return labeledMatch[1];
-      }
-
-      const tokens = upper.split(/[^A-Z0-9]+/).filter(Boolean);
-      const candidate = tokens.find(t => SERIAL_EXACT_REGEX.test(t));
-      return candidate || null;
-    }
-
-    function isProductNumber(rawText) {
-      const upper = String(rawText || "").trim().toUpperCase();
-      if (PRODUCT_EXACT_REGEX.test(upper)) return true;
-      return /\b(?:P|PN|PROD|PRODUCT)[:=\s-]*[A-Z0-9]{6,8}\b/.test(upper);
-    }
+    // Both PC serial and Monitor serial are exactly 10 alphanumeric characters
+    // Examples: 4CE628BGTD (PC), 1H36040MNX (Monitor)
+    const SERIAL_REGEX = /^[A-Z0-9]{10}$/;
+    function isValidSerial(text) { return SERIAL_REGEX.test(text.trim().toUpperCase()); }
+    function isProductNumber(text) { return /^[A-Z0-9]{6,8}(#.*)?$/.test(text.trim().toUpperCase()); }
 
     let scanner = null;
-    let fileScanner = null;
     let scanning = false;
     let scanMode = "live";
-    let currentMode = "computer";
-    let lastNormalized = "";
+    let currentMode = "computer"; // computer -> monitor -> computer
+    let lastText = "";
     let lastTime = 0;
     let pendingRow = null;
-    let selectedCameraId = null;
 
+    // ===== Audio =====
     let audioContext = null;
     function initAudio() {
-      try {
-        if (!audioContext) {
-          const Ctx = window.AudioContext || window.webkitAudioContext;
-          if (Ctx) audioContext = new Ctx();
-        }
-        if (audioContext && audioContext.state === "suspended") {
-          audioContext.resume();
-        }
-      } catch (_) {}
+      if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioContext.state === "suspended") audioContext.resume();
     }
-
-    function playBeep(frequency, duration) {
-      try {
-        if (!audioContext) return;
-        const osc = audioContext.createOscillator();
-        const gain = audioContext.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(frequency, audioContext.currentTime);
-        gain.gain.setValueAtTime(0.4, audioContext.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + duration);
-        osc.connect(gain);
-        gain.connect(audioContext.destination);
-        osc.start(audioContext.currentTime);
-        osc.stop(audioContext.currentTime + duration);
-      } catch (_) {}
+    function playBeep(freq, dur) {
+      if (!audioContext) return;
+      const osc = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, audioContext.currentTime);
+      gain.gain.setValueAtTime(1, audioContext.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + dur);
+      osc.connect(gain);
+      gain.connect(audioContext.destination);
+      osc.start(audioContext.currentTime);
+      osc.stop(audioContext.currentTime + dur);
     }
-
-    function beepSuccess() {
-      playBeep(1000, 0.12);
-      setTimeout(() => playBeep(1000, 0.12), 180);
-    }
-
-    function beepError() {
-      playBeep(300, 0.4);
-    }
+    function beepSuccess() { playBeep(1000, 0.12); setTimeout(() => playBeep(1000, 0.12), 180); }
+    function beepError() { playBeep(300, 0.4); }
 
     const statusEl = document.getElementById("status");
     const lastRawEl = document.getElementById("lastRaw");
     const modeEl = document.getElementById("modeIndicator");
     const tbody = document.getElementById("tbody");
-    const startBtn = document.getElementById("startBtn");
-    const stopBtn = document.getElementById("stopBtn");
     const captureBtn = document.getElementById("captureBtn");
-    const nextRowBtn = document.getElementById("nextRowBtn");
-    const cameraControls = document.getElementById("cameraControls");
     const fileInput = document.getElementById("fileInput");
-    const cameraSelect = document.getElementById("cameraSelect");
-
-    async function listCameras() {
-      try {
-        const devices = await Html5Qrcode.getCameras();
-        cameraSelect.innerHTML = "";
-        if (!devices || devices.length === 0) {
-          cameraSelect.innerHTML = "<option value=''>No camera found</option>";
-          selectedCameraId = null;
-          return;
-        }
-        devices.forEach((d, i) => {
-          const opt = document.createElement("option");
-          opt.value = d.id;
-          opt.textContent = d.label || ("Camera " + (i + 1));
-          cameraSelect.appendChild(opt);
-        });
-        const rear = devices.find(d => /back|rear|environment/i.test(d.label || ""));
-        const initial = rear ? rear.id : devices[0].id;
-        selectedCameraId = selectedCameraId && devices.some(d => d.id === selectedCameraId)
-          ? selectedCameraId
-          : initial;
-        cameraSelect.value = selectedCameraId;
-      } catch (_) {
-        cameraSelect.innerHTML = "<option value=''>Camera list unavailable</option>";
-      }
-    }
-
-    cameraSelect.addEventListener("change", async function () {
-      selectedCameraId = this.value || null;
-      if (scanning && scanMode === "live") {
-        statusEl.textContent = "Switching camera...";
-        await startLiveScanner();
-      }
-    });
 
     function updateModeIndicator() {
       if (currentMode === "computer") {
@@ -201,87 +125,54 @@
       }
     }
 
-    async function updateScanModeUI() {
-      const isCapture = scanMode === "capture";
-      captureBtn.style.display = isCapture ? "inline-block" : "none";
-      startBtn.style.display = isCapture ? "none" : "inline-block";
-      stopBtn.style.display = isCapture ? "none" : "inline-block";
-      cameraControls.style.display = isCapture ? "none" : "block";
-
-      if (isCapture && scanning) {
-        await stopScanning(true);
-        statusEl.textContent = "Capture Mode active. Tap Capture & Scan to take a photo.";
-      } else if (!isCapture && !scanning) {
-        statusEl.textContent = "Live Mode selected. Tap Start Camera.";
-      }
+    function updateScanModeUI() {
+      captureBtn.style.display = scanMode === "capture" ? "inline-block" : "none";
     }
 
     document.querySelectorAll('input[name="scanMode"]').forEach(el => {
-      el.addEventListener("change", async function () {
+      el.addEventListener("change", function () {
         scanMode = this.value;
-        await updateScanModeUI();
+        updateScanModeUI();
       });
     });
 
-    async function destroyScannerInstance(inst) {
-      if (!inst) return;
-      try {
-        if (inst.isScanning) {
-          await inst.stop();
-        }
-      } catch (_) {}
-      try {
-        await inst.clear();
-      } catch (_) {}
+    function startScanning() {
+      initAudio();
+      if (scanning) return;
+      scanning = true;
+      currentMode = "computer";
+      updateModeIndicator();
+      statusEl.textContent = "Camera starting...";
+      startScanner();
     }
 
-    async function startLiveScanner() {
-      initAudio();
-      await destroyScannerInstance(scanner);
-      await destroyScannerInstance(fileScanner);
-      fileScanner = null;
-
+    async function startScanner() {
+      if (scanner) { try { await scanner.stop(); scanner.clear(); } catch(e) {} }
       scanner = new Html5Qrcode("reader");
-      scanning = true;
-
-      const config = {
-        fps: 10,
-        disableFlip: false
-      };
-
-      const cameraArg = selectedCameraId
-        ? { deviceId: { exact: selectedCameraId } }
-        : { facingMode: "environment" };
-
       try {
         await scanner.start(
-          cameraArg,
-          config,
+          { facingMode: "environment" },
+          { fps: 10 },
           (text) => {
             lastRawEl.textContent = text;
-            handleScan(text);
+            if (scanMode === "live") handleScan(text);
           },
           () => {}
         );
-        listCameras();
-        statusEl.textContent = "Camera running. Point at the serial barcode or QR code.";
+        statusEl.textContent = "Camera running. Point at the serial barcode.";
       } catch (err) {
-        scanning = false;
         statusEl.textContent = "Camera error: " + err;
+        scanning = false;
       }
     }
 
-    async function stopScanning(silent = false) {
+    async function stopScanning() {
       scanning = false;
-      await destroyScannerInstance(scanner);
-      scanner = null;
-      if (!silent) {
-        statusEl.textContent = "Camera stopped.";
-      }
+      if (scanner) { try { await scanner.stop(); scanner.clear(); } catch(e) {} }
+      statusEl.textContent = "Camera stopped.";
     }
 
     captureBtn.addEventListener("click", () => {
-      initAudio();
       fileInput.value = "";
       fileInput.click();
     });
@@ -289,83 +180,53 @@
     fileInput.addEventListener("change", async (e) => {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
-
-      await destroyScannerInstance(scanner);
-      scanner = null;
-      await destroyScannerInstance(fileScanner);
-      fileScanner = new Html5Qrcode("reader");
-
       try {
-        const result = await fileScanner.scanFile(file, true);
+        const tempScanner = new Html5Qrcode("hiddenScan");
+        const result = await tempScanner.scanFile(file, false);
+        tempScanner.clear();
         lastRawEl.textContent = result;
-        handleScan(result, true);
-      } catch (_) {
+        handleScan(result);
+      } catch (err) {
         beepError();
-        statusEl.textContent = "✗ No barcode/QR detected in the photo. Try again with better lighting.";
-      } finally {
-        await destroyScannerInstance(fileScanner);
-        fileScanner = null;
+        statusEl.textContent = "✗ No barcode/QR detected in the photo. Try again.";
       }
     });
 
-    function skipToNextRow() {
-      if (pendingRow && pendingRow.parentNode) {
-        const hasAnyValue =
-          pendingRow.children[0].textContent.trim() !== "" ||
-          pendingRow.children[1].textContent.trim() !== "";
-        if (hasAnyValue && pendingRow.dataset.complete !== "1") {
-          pendingRow.dataset.complete = "1";
-          pendingRow = createRow();
-        }
-      } else {
-        pendingRow = createRow();
-      }
-
-      // Reset duplicate debounce so the next scan isn't blocked right away
-      lastNormalized = "";
-      lastTime = 0;
-
-      currentMode = "computer";
-      updateModeIndicator();
-      statusEl.textContent = "Skipped to next row. Ready for PC Serial (Barcode).";
-    }
-
-    function handleScan(rawText, allowOneShot = false) {
-      if (!scanning && !allowOneShot) return;
-
-      const normalized = String(rawText || "").trim().toUpperCase();
+    function handleScan(text) {
+      if (!scanning) return;
       const now = Date.now();
-      if (!allowOneShot && normalized === lastNormalized && now - lastTime < 1500) {
-        return;
-      }
-      lastNormalized = normalized;
+      if (text === lastText && now - lastTime < 1500) return;
+      lastText = text;
       lastTime = now;
 
-      if (isProductNumber(normalized) && !SERIAL_EXACT_REGEX.test(normalized)) {
+      const cleaned = text.trim().toUpperCase();
+
+      if (currentMode === "computer" && isProductNumber(cleaned) && !isValidSerial(cleaned)) {
         beepError();
-        statusEl.textContent = currentMode === "computer"
-          ? "✗ Product No. detected (" + normalized + "). Scan the Serial No. barcode instead."
-          : "✗ Product No. detected (" + normalized + "). Scan the QR code for the Monitor Serial No.";
+        statusEl.textContent = "✗ Product No. (" + cleaned + "). Move UP to Serial No. barcode.";
         return;
       }
-
-      const serial = extractSerial(normalized);
-      if (!serial) {
+      if (currentMode === "monitor" && isProductNumber(cleaned) && !isValidSerial(cleaned)) {
         beepError();
-        statusEl.textContent = "✗ Could not find a valid 10-character serial in: " + normalized;
+        statusEl.textContent = "✗ Product No. (" + cleaned + "). Scan the QR code next to Serial No.";
+        return;
+      }
+      if (!isValidSerial(cleaned)) {
+        beepError();
+        statusEl.textContent = "✗ Invalid serial format (need 10 alphanumeric): " + cleaned;
         return;
       }
 
       if (currentMode === "computer") {
-        setSlot(0, serial);
+        setSlot(0, cleaned);
         beepSuccess();
-        statusEl.textContent = "✓ PC Serial accepted: " + serial + " → Scan Monitor QR (or tap Next Row to skip).";
+        statusEl.textContent = "✓ PC Serial accepted: " + cleaned + " → Scan Monitor QR.";
         currentMode = "monitor";
         updateModeIndicator();
       } else {
-        setSlot(1, serial);
+        setSlot(1, cleaned);
         beepSuccess();
-        statusEl.textContent = "✓ Monitor Serial accepted: " + serial + " → Scan next PC Serial.";
+        statusEl.textContent = "✓ Monitor Serial accepted: " + cleaned + " → Scan next PC Serial.";
         currentMode = "computer";
         updateModeIndicator();
       }
@@ -380,13 +241,13 @@
 
     function setSlot(slotIndex, text) {
       let tr = pendingRow;
-      if (!tr || !tr.parentNode || tr.dataset.complete === "1" || tr.children[slotIndex].textContent.trim() !== "") {
+      if (!tr || tr.dataset.complete === "1" || tr.children[slotIndex].textContent.trim() !== "") {
         tr = createRow();
       }
       tr.children[slotIndex].textContent = text;
-      const computer = tr.children[0].textContent.trim();
-      const monitor = tr.children[1].textContent.trim();
-      if (computer && monitor) {
+      const c = tr.children[0].textContent.trim();
+      const m = tr.children[1].textContent.trim();
+      if (c && m) {
         tr.dataset.complete = "1";
         pendingRow = createRow();
       } else {
@@ -411,7 +272,7 @@
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = "serials-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".csv";
+      a.download = "serials-" + new Date().toISOString().slice(0,19).replace(/[:T]/g,"-") + ".csv";
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -422,28 +283,17 @@
     function clearTable() {
       tbody.innerHTML = "";
       pendingRow = createRow();
-      lastNormalized = "";
-      lastTime = 0;
-      currentMode = "computer";
-      updateModeIndicator();
       statusEl.textContent = "Table cleared.";
     }
 
-    startBtn.addEventListener("click", () => {
-      currentMode = "computer";
-      updateModeIndicator();
-      startLiveScanner();
-    });
-
-    stopBtn.addEventListener("click", () => stopScanning(false));
-    nextRowBtn.addEventListener("click", skipToNextRow);
-    downloadBtn.addEventListener("click", downloadCSV);
-    clearBtn.addEventListener("click", clearTable);
+    document.getElementById("startBtn").addEventListener("click", startScanning);
+    document.getElementById("stopBtn").addEventListener("click", stopScanning);
+    document.getElementById("downloadBtn").addEventListener("click", downloadCSV);
+    document.getElementById("clearBtn").addEventListener("click", clearTable);
 
     pendingRow = tbody.querySelector("tr");
     updateModeIndicator();
     updateScanModeUI();
-    listCameras();
   </script>
 </body>
 </html>
