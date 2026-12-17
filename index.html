@@ -262,6 +262,91 @@
     }
 
     async function startLiveScanner() {
+  initAudio();
+
+  await destroyScannerInstance(scanner);
+  await destroyScannerInstance(fileScanner);
+  fileScanner = null;
+
+  scanner = new Html5Qrcode("reader");
+  scanning = true;
+
+  const config = {
+    fps: 15,
+    disableFlip: false,
+    // Wide scan box for 1D barcode + QR
+    qrbox: function(viewfinderWidth, viewfinderHeight) {
+      const w = Math.min(viewfinderWidth * 0.9, 480);
+      const h = Math.min(viewfinderHeight * 0.5, 260);
+      return { width: w, height: h };
+    },
+    formatsToSupport: [
+      Html5QrcodeSupportedFormats.CODE_128,
+      Html5QrcodeSupportedFormats.CODE_39,
+      Html5QrcodeSupportedFormats.CODE_93,
+      Html5QrcodeSupportedFormats.EAN_13,
+      Html5QrcodeSupportedFormats.UPC_A,
+      Html5QrcodeSupportedFormats.QR_CODE
+    ]
+  };
+
+  const onSuccess = (text) => {
+    lastRawEl.textContent = text;
+    handleScan(text);
+  };
+
+  const tryCamera = async (cameraArg) => {
+    await scanner.start(cameraArg, config, onSuccess, () => {});
+
+    // iOS inline video fix
+    const video = document.querySelector("#reader video");
+    if (video) {
+      video.setAttribute("playsinline", "true");
+      video.setAttribute("webkit-playsinline", "true");
+      video.setAttribute("autoplay", "true");
+      video.setAttribute("muted", "true");
+      video.style.width = "100%";
+      video.style.height = "100%";
+      video.style.objectFit = "cover";
+    }
+
+    // Request higher resolution so 1D barcode lines stay sharp
+    try {
+      await scanner.applyVideoConstraints({
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+        facingMode: "environment"
+      });
+    } catch (_) {}
+
+    // Give iOS a moment to settle then apply again
+    setTimeout(async () => {
+      try {
+        await scanner.applyVideoConstraints({
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        });
+      } catch (_) {}
+    }, 800);
+  };
+
+  try {
+    const cameraArg = selectedCameraId
+      ? { deviceId: { exact: selectedCameraId } }
+      : { facingMode: "environment" };
+
+    await tryCamera(cameraArg);
+    statusEl.textContent = "Camera running. Hold barcode steady inside the frame.";
+  } catch (err) {
+    try {
+      await tryCamera({ facingMode: "environment" });
+      statusEl.textContent = "Camera running (default rear lens). Point at barcode.";
+    } catch (retryErr) {
+      scanning = false;
+      statusEl.textContent = "Camera error: " + retryErr;
+    }
+  }
+}
       initAudio();
 
       await destroyScannerInstance(scanner);
