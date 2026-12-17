@@ -15,11 +15,13 @@
     #captureBtn { background-color: #28a745; color: white; border: none; display: none; }
     #downloadBtn { background-color: #17a2b8; color: white; border: none; }
     #clearBtn { background-color: #6c757d; color: white; border: none; }
+    #torchBtn, #zoomBox { background: #444; color: #fff; border: none; }
+    #zoomBox { padding: 6px 10px; }
 
     #reader {
       width: 100%;
       max-width: 640px;
-      min-height: 280px;
+      min-height: 300px;
       background: #000;
       margin-top: 12px;
       border-radius: 8px;
@@ -65,6 +67,8 @@
     <button id="startBtn">Start Camera</button>
     <button id="captureBtn">Capture &amp; Scan</button>
     <button id="stopBtn">Stop Camera</button>
+    <button id="torchBtn">Torch</button>
+    <label id="zoomBox">Zoom <input id="zoomRange" type="range" min="1" max="5" step="0.5" value="1" style="vertical-align:middle;"></label>
     <button id="nextRowBtn" type="button">Next Row (Skip)</button>
   </div>
 
@@ -120,6 +124,7 @@
     let pendingRow = null;
     let selectedCameraId = null;
     let audioContext = null;
+    let videoTrack = null;
 
     function initAudio() {
       try {
@@ -177,6 +182,8 @@
     const cameraSelect = document.getElementById("cameraSelect");
     const downloadBtn = document.getElementById("downloadBtn");
     const clearBtn = document.getElementById("clearBtn");
+    const torchBtn = document.getElementById("torchBtn");
+    const zoomRange = document.getElementById("zoomRange");
 
     async function listCameras() {
       try {
@@ -263,15 +270,10 @@
       scanner = new Html5Qrcode("reader");
       scanning = true;
 
-      // SQUARE qrbox so Monitor QR is never cropped, while still fitting PC barcode
+      // NO qrbox: full-frame scan so 1D barcode and QR both work
       const config = {
-        fps: 20,
-        disableFlip: false,
-        qrbox: function(viewfinderWidth, viewfinderHeight) {
-          const minDim = Math.min(viewfinderWidth, viewfinderHeight);
-          const size = Math.floor(minDim * 0.75); // Square box, 75% of smaller side
-          return { width: size, height: size };
-        }
+        fps: 15,
+        disableFlip: false
       };
 
       const onSuccess = (text) => {
@@ -291,6 +293,10 @@
           video.style.width = "100%";
           video.style.height = "100%";
           video.style.objectFit = "cover";
+          if (video.srcObject) {
+            const tracks = video.srcObject.getVideoTracks();
+            videoTrack = tracks[0] || null;
+          }
         }
       };
 
@@ -300,11 +306,11 @@
           : { facingMode: "environment" };
 
         await tryCamera(cameraArg);
-        statusEl.textContent = "Camera running. Hold barcode or QR code inside the frame.";
+        statusEl.textContent = "Camera running. Hold code clearly in frame.";
       } catch (err) {
         try {
           await tryCamera({ facingMode: "environment" });
-          statusEl.textContent = "Camera running (default rear lens). Point at barcode or QR.";
+          statusEl.textContent = "Camera running (default rear lens). Point at code.";
         } catch (retryErr) {
           scanning = false;
           statusEl.textContent = "Camera error: " + retryErr;
@@ -312,10 +318,40 @@
       }
     }
 
+    torchBtn.addEventListener("click", async () => {
+      if (!videoTrack) return;
+      try {
+        const caps = videoTrack.getCapabilities ? videoTrack.getCapabilities() : {};
+        if (!caps.torch) {
+          statusEl.textContent = "Torch not supported on this camera.";
+          return;
+        }
+        const current = videoTrack.getSettings().torch || false;
+        await videoTrack.applyConstraints({ advanced: [{ torch: !current }] });
+        statusEl.textContent = "Torch " + (!current ? "ON" : "OFF");
+      } catch (e) {
+        statusEl.textContent = "Torch error: " + e;
+      }
+    });
+
+    zoomRange.addEventListener("input", async () => {
+      if (!videoTrack) return;
+      const zoom = parseFloat(zoomRange.value);
+      try {
+        const caps = videoTrack.getCapabilities ? videoTrack.getCapabilities() : {};
+        if (!caps.zoom) {
+          statusEl.textContent = "Zoom not supported on this camera.";
+          return;
+        }
+        await videoTrack.applyConstraints({ advanced: [{ zoom: zoom }] });
+      } catch (e) {}
+    });
+
     async function stopScanning(silent = false) {
       scanning = false;
       await destroyScannerInstance(scanner);
       scanner = null;
+      videoTrack = null;
       if (!silent) statusEl.textContent = "Camera stopped.";
     }
 
@@ -376,8 +412,8 @@
       if (isProductNumber(normalized) && !SERIAL_EXACT_REGEX.test(normalized)) {
         beepError();
         statusEl.textContent = currentMode === "computer"
-          ? "✗ Product No. detected (" + normalized + "). Scan Serial No. barcode instead."
-          : "✗ Product No. detected (" + normalized + "). Scan Monitor QR code.";
+          ? "✗ Product No. (" + normalized + "). Scan Serial No. barcode."
+          : "✗ Product No. (" + normalized + "). Scan Monitor QR code.";
         return;
       }
 
