@@ -263,14 +263,14 @@
       scanner = new Html5Qrcode("reader");
       scanning = true;
 
-      // Simplified config: no formatsToSupport, no applyVideoConstraints
+      // SQUARE qrbox so Monitor QR is never cropped, while still fitting PC barcode
       const config = {
-        fps: 15,
+        fps: 20,
         disableFlip: false,
         qrbox: function(viewfinderWidth, viewfinderHeight) {
-          const w = Math.min(viewfinderWidth * 0.9, 520);
-          const h = Math.min(viewfinderHeight * 0.45, 220);
-          return { width: w, height: h };
+          const minDim = Math.min(viewfinderWidth, viewfinderHeight);
+          const size = Math.floor(minDim * 0.75); // Square box, 75% of smaller side
+          return { width: size, height: size };
         }
       };
 
@@ -300,11 +300,11 @@
           : { facingMode: "environment" };
 
         await tryCamera(cameraArg);
-        statusEl.textContent = "Camera running. Hold barcode inside the frame.";
+        statusEl.textContent = "Camera running. Hold barcode or QR code inside the frame.";
       } catch (err) {
         try {
           await tryCamera({ facingMode: "environment" });
-          statusEl.textContent = "Camera running (default rear lens). Point at barcode.";
+          statusEl.textContent = "Camera running (default rear lens). Point at barcode or QR.";
         } catch (retryErr) {
           scanning = false;
           statusEl.textContent = "Camera error: " + retryErr;
