@@ -193,12 +193,12 @@
           opt.textContent = d.label || ("Camera " + (i + 1));
           cameraSelect.appendChild(opt);
         });
-        const bestRearCamera = devices.find(d =>
+        const bestRear = devices.find(d =>
           /back|rear|environment/i.test(d.label || "") &&
           !/ultra|virtual|depth|tele/i.test(d.label || "")
         );
         const anyRear = devices.find(d => /back|rear|environment/i.test(d.label || ""));
-        const initial = bestRearCamera ? bestRearCamera.id : (anyRear ? anyRear.id : devices[0].id);
+        const initial = bestRear ? bestRear.id : (anyRear ? anyRear.id : devices[0].id);
         selectedCameraId = selectedCameraId && devices.some(d => d.id === selectedCameraId)
           ? selectedCameraId
           : initial;
@@ -232,10 +232,9 @@
       startBtn.style.display = isCapture ? "none" : "inline-block";
       stopBtn.style.display = isCapture ? "none" : "inline-block";
       cameraControls.style.display = isCapture ? "none" : "block";
-
       if (isCapture && scanning) {
         await stopScanning(true);
-        statusEl.textContent = "Capture Mode active. Tap Capture & Scan to take a photo.";
+        statusEl.textContent = "Capture Mode active. Tap Capture & Scan.";
       } else if (!isCapture && !scanning) {
         statusEl.textContent = "Live Mode selected. Tap Start Camera.";
       }
@@ -264,22 +263,15 @@
       scanner = new Html5Qrcode("reader");
       scanning = true;
 
+      // Simplified config: no formatsToSupport, no applyVideoConstraints
       const config = {
         fps: 15,
         disableFlip: false,
         qrbox: function(viewfinderWidth, viewfinderHeight) {
-          const w = Math.min(viewfinderWidth * 0.9, 480);
-          const h = Math.min(viewfinderHeight * 0.5, 260);
+          const w = Math.min(viewfinderWidth * 0.9, 520);
+          const h = Math.min(viewfinderHeight * 0.45, 220);
           return { width: w, height: h };
-        },
-        formatsToSupport: [
-          Html5QrcodeSupportedFormats.CODE_128,
-          Html5QrcodeSupportedFormats.CODE_39,
-          Html5QrcodeSupportedFormats.CODE_93,
-          Html5QrcodeSupportedFormats.EAN_13,
-          Html5QrcodeSupportedFormats.UPC_A,
-          Html5QrcodeSupportedFormats.QR_CODE
-        ]
+        }
       };
 
       const onSuccess = (text) => {
@@ -300,13 +292,6 @@
           video.style.height = "100%";
           video.style.objectFit = "cover";
         }
-
-        try {
-          await scanner.applyVideoConstraints({
-            width: { ideal: 1280 },
-            height: { ideal: 720 }
-          });
-        } catch (_) {}
       };
 
       try {
@@ -315,7 +300,7 @@
           : { facingMode: "environment" };
 
         await tryCamera(cameraArg);
-        statusEl.textContent = "Camera running. Hold barcode steady inside the frame.";
+        statusEl.textContent = "Camera running. Hold barcode inside the frame.";
       } catch (err) {
         try {
           await tryCamera({ facingMode: "environment" });
@@ -353,7 +338,7 @@
         handleScan(result, true);
       } catch (err) {
         beepError();
-        statusEl.textContent = "✗ No barcode/QR detected in the photo. Try again with better lighting.";
+        statusEl.textContent = "✗ No barcode/QR detected in the photo. Try again.";
       } finally {
         await destroyScannerInstance(fileScanner);
         fileScanner = null;
@@ -377,7 +362,7 @@
       lastTime = 0;
       currentMode = "computer";
       updateModeIndicator();
-      statusEl.textContent = "Skipped to next row. Ready for PC Serial (Barcode).";
+      statusEl.textContent = "Skipped to next row. Ready for PC Serial.";
     }
 
     function handleScan(rawText, allowOneShot = false) {
@@ -391,22 +376,22 @@
       if (isProductNumber(normalized) && !SERIAL_EXACT_REGEX.test(normalized)) {
         beepError();
         statusEl.textContent = currentMode === "computer"
-          ? "✗ Product No. detected (" + normalized + "). Scan the Serial No. barcode instead."
-          : "✗ Product No. detected (" + normalized + "). Scan the QR code for the Monitor Serial No.";
+          ? "✗ Product No. detected (" + normalized + "). Scan Serial No. barcode instead."
+          : "✗ Product No. detected (" + normalized + "). Scan Monitor QR code.";
         return;
       }
 
       const serial = extractSerial(normalized);
       if (!serial) {
         beepError();
-        statusEl.textContent = "✗ Could not find a valid 10-character serial in: " + normalized;
+        statusEl.textContent = "✗ Could not find 10-character serial in: " + normalized;
         return;
       }
 
       if (currentMode === "computer") {
         setSlot(0, serial);
         beepSuccess();
-        statusEl.textContent = "✓ PC Serial accepted: " + serial + " → Scan Monitor QR (or tap Next Row to skip).";
+        statusEl.textContent = "✓ PC Serial accepted: " + serial + " → Scan Monitor QR.";
         currentMode = "monitor";
         updateModeIndicator();
       } else {
