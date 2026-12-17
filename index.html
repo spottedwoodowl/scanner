@@ -16,23 +16,24 @@
     #stopBtn:hover { background: #bd2130; }
     #nextRowBtn { background: #fff3cd; border: 1px solid #d39e00; font-weight: 600; color: #856404; }
     #nextRowBtn:hover { background: #ffeeba; }
-    
-    #reader { 
-      width: 100%; 
-      max-width: 640px; 
-      min-height: 280px; 
-      background: #000; 
-      margin-top: 12px; 
-      border-radius: 8px; 
-      overflow: hidden; 
+
+    #reader {
+      width: 100%;
+      max-width: 640px;
+      min-height: 280px;
+      background: #000;
+      margin-top: 12px;
+      border-radius: 8px;
+      overflow: hidden;
       position: relative;
     }
+
+    /* IMPORTANT iOS FIX: don't force height auto, let video fill container */
     #reader video {
       width: 100% !important;
-      height: auto !important;
+      height: 100% !important;
       object-fit: cover !important;
-      -webkit-playsinline: true;
-      playsinline: true;
+      display: block !important;
     }
 
     table { width: 100%; border-collapse: collapse; margin-top: 16px; background: white; }
@@ -100,13 +101,10 @@
       const upper = String(rawText || "").trim().toUpperCase();
       if (!upper) return null;
       if (SERIAL_EXACT_REGEX.test(upper)) return upper;
-      
       const labeledMatch = upper.match(/\b(?:S|SN|SER|SERIAL)[:=\s-]*([A-Z0-9]{10})\b/);
       if (labeledMatch && labeledMatch[1]) return labeledMatch[1];
-
       const tokens = upper.split(/[^A-Z0-9]+/).filter(Boolean);
-      const candidate = tokens.find(t => SERIAL_EXACT_REGEX.test(t));
-      return candidate || null;
+      return tokens.find(t => SERIAL_EXACT_REGEX.test(t)) || null;
     }
 
     function isProductNumber(rawText) {
@@ -126,55 +124,45 @@
     let selectedCameraId = null;
     let audioContext = null;
 
-    // CRITICAL iOS FIX: Unlocks the Audio Context directly within a user-gesture handler
     function initAudio() {
       try {
         if (!audioContext) {
           const Ctx = window.AudioContext || window.webkitAudioContext;
-          if (Ctx) {
-            audioContext = new Ctx();
-          }
+          if (Ctx) audioContext = new Ctx();
+        }
+        if (audioContext && audioContext.state === "suspended") {
+          audioContext.resume();
         }
         if (audioContext) {
-          if (audioContext.state === "suspended") {
-            audioContext.resume();
-          }
-          // Play a silent buffer instantly to warm up the iOS system speaker 
           const buffer = audioContext.createBuffer(1, 1, 22050);
           const source = audioContext.createBufferSource();
           source.buffer = buffer;
           source.connect(audioContext.destination);
           source.start(0);
         }
-      } catch (e) {
-        console.error("Audio init error:", e);
-      }
+      } catch (e) {}
     }
 
     function playBeep(frequency, duration) {
       try {
-        initAudio(); // Keep calling in case iOS suspends it again
+        initAudio();
         if (!audioContext) return;
-        
         const osc = audioContext.createOscillator();
         const gain = audioContext.createGain();
         osc.type = "sine";
         osc.frequency.setValueAtTime(frequency, audioContext.currentTime);
         gain.gain.setValueAtTime(0.4, audioContext.currentTime);
         gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + duration);
-        
         osc.connect(gain);
         gain.connect(audioContext.destination);
         osc.start(audioContext.currentTime);
         osc.stop(audioContext.currentTime + duration);
-      } catch (e) {
-        console.error("Beep play error:", e);
-      }
+      } catch (e) {}
     }
 
     function beepSuccess() {
       playBeep(1000, 0.12);
-      setTimeout(() => playBeep(1200, 0.12), 150); // Slightly higher pitch second tone for clean UX
+      setTimeout(() => playBeep(1200, 0.12), 150);
     }
 
     function beepError() {
@@ -204,8 +192,6 @@
           selectedCameraId = null;
           return;
         }
-        
-        // Populate dropdown
         devices.forEach((d, i) => {
           const opt = document.createElement("option");
           opt.value = d.id;
@@ -213,19 +199,13 @@
           cameraSelect.appendChild(opt);
         });
 
-        // CRITICAL iOS CAMERA FILTER:
-        // iOS lists wide, ultra-wide, and telephoto.
-        // We look for:
-        // 1. Back/rear camera labels that DO NOT contain "ultra" or "virtual" or "depth".
-        // 2. This isolates the standard default Wide 1x camera.
-        const bestRearCamera = devices.find(d => 
-          /back|rear|environment/i.test(d.label || "") && 
+        const bestRearCamera = devices.find(d =>
+          /back|rear|environment/i.test(d.label || "") &&
           !/ultra|virtual|depth|tele/i.test(d.label || "")
         );
-
         const anyRear = devices.find(d => /back|rear|environment/i.test(d.label || ""));
         const initial = bestRearCamera ? bestRearCamera.id : (anyRear ? anyRear.id : devices[0].id);
-        
+
         selectedCameraId = selectedCameraId && devices.some(d => d.id === selectedCameraId)
           ? selectedCameraId
           : initial;
@@ -259,6 +239,7 @@
       startBtn.style.display = isCapture ? "none" : "inline-block";
       stopBtn.style.display = isCapture ? "none" : "inline-block";
       cameraControls.style.display = isCapture ? "none" : "block";
+
       if (isCapture && scanning) {
         await stopScanning(true);
         statusEl.textContent = "Capture Mode active. Tap Capture & Scan to take a photo.";
@@ -281,37 +262,24 @@
     }
 
     async function startLiveScanner() {
-      // Warm up audio within the button's immediate execution path
       initAudio();
-      
+
       await destroyScannerInstance(scanner);
       await destroyScannerInstance(fileScanner);
       fileScanner = null;
-      
+
       scanner = new Html5Qrcode("reader");
       scanning = true;
 
-      const config = { 
-        fps: 15, 
-        disableFlip: true,
-        qrbox: function(width, height) {
-          const size = Math.min(width, height) * 0.75;
-          return { width: size, height: size * 0.4 }; // Perfect aspect ratio for HP barcodes
-        },
-        formatsToSupport: [
-          Html5QrcodeSupportedFormats.CODE_128,
-          Html5QrcodeSupportedFormats.CODE_39,
-          Html5QrcodeSupportedFormats.QR_CODE
-        ]
+      // FIXED config:
+      // - no formatsToSupport (unreliable on iOS in v2.3.8)
+      // - no dynamic qrbox that can collapse to zero height on iOS
+      const config = {
+        fps: 10,
+        disableFlip: false
       };
-      
-      // Determine camera arguments
-      let cameraArg = { facingMode: "environment" };
-      if (selectedCameraId) {
-        cameraArg = { deviceId: { exact: selectedCameraId } };
-      }
 
-      try {
+      const tryCamera = async (cameraArg) => {
         await scanner.start(
           cameraArg,
           config,
@@ -321,23 +289,31 @@
           },
           () => {}
         );
-        // Refresh camera listing once permission is active
-        await listCameras();
+
+        // Force iOS inline video attributes after start
+        const video = document.querySelector("#reader video");
+        if (video) {
+          video.setAttribute("playsinline", "true");
+          video.setAttribute("webkit-playsinline", "true");
+          video.setAttribute("autoplay", "true");
+          video.setAttribute("muted", "true");
+          video.style.width = "100%";
+          video.style.height = "100%";
+          video.style.objectFit = "cover";
+        }
+      };
+
+      try {
+        const cameraArg = selectedCameraId
+          ? { deviceId: { exact: selectedCameraId } }
+          : { facingMode: "environment" };
+
+        await tryCamera(cameraArg);
         statusEl.textContent = "Camera running. Point at the serial barcode or QR code.";
       } catch (err) {
-        console.warn("Retrying with default environmental configuration:", err);
         try {
-          // If the specific lens locked up, fall back instantly to native automatic back-facing camera
-          await scanner.start(
-            { facingMode: "environment" },
-            config,
-            (text) => {
-              lastRawEl.textContent = text;
-              handleScan(text);
-            },
-            () => {}
-          );
-          statusEl.textContent = "Camera running (Default rear lens). Point at barcode.";
+          await tryCamera({ facingMode: "environment" });
+          statusEl.textContent = "Camera running (default rear lens). Point at barcode.";
         } catch (retryErr) {
           scanning = false;
           statusEl.textContent = "Camera error: " + retryErr;
@@ -379,7 +355,7 @@
     });
 
     function skipToNextRow() {
-      initAudio(); // Keep context active on any interaction
+      initAudio();
       if (pendingRow && pendingRow.parentNode) {
         const hasAnyValue =
           pendingRow.children[0].textContent.trim() !== "" ||
@@ -496,7 +472,6 @@
       statusEl.textContent = "Table cleared.";
     }
 
-    // Connect interactions to secure audio-unblocking context
     startBtn.addEventListener("click", () => {
       currentMode = "computer";
       updateModeIndicator();
@@ -507,7 +482,7 @@
       initAudio();
       stopScanning(false);
     });
-    
+
     nextRowBtn.addEventListener("click", skipToNextRow);
     downloadBtn.addEventListener("click", downloadCSV);
     clearBtn.addEventListener("click", clearTable);
@@ -515,8 +490,6 @@
     pendingRow = createRow();
     updateModeIndicator();
     updateScanModeUI();
-    
-    // Check for cameras immediately
     listCameras();
   </script>
 </body>
