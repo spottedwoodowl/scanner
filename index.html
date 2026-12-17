@@ -9,13 +9,12 @@
     body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 16px; max-width: 900px; background-color: #f9f9f9; color: #333; }
     h1 { font-size: 22px; margin-bottom: 8px; }
     button, select { font-size: 16px; padding: 12px 16px; margin: 4px 4px 4px 0; cursor: pointer; border-radius: 6px; border: 1px solid #ccc; background: #fff; font-weight: 500; }
-    button:hover { background: #f0f0f0; }
     #startBtn { background: #007bff; color: white; border: none; }
-    #startBtn:hover { background: #0056b3; }
     #stopBtn { background: #dc3545; color: white; border: none; }
-    #stopBtn:hover { background: #bd2130; }
     #nextRowBtn { background: #fff3cd; border: 1px solid #d39e00; font-weight: 600; color: #856404; }
-    #nextRowBtn:hover { background: #ffeeba; }
+    #captureBtn { background-color: #28a745; color: white; border: none; display: none; }
+    #downloadBtn { background-color: #17a2b8; color: white; border: none; }
+    #clearBtn { background-color: #6c757d; color: white; border: none; }
 
     #reader {
       width: 100%;
@@ -27,8 +26,6 @@
       overflow: hidden;
       position: relative;
     }
-
-    /* IMPORTANT iOS FIX: don't force height auto, let video fill container */
     #reader video {
       width: 100% !important;
       height: 100% !important;
@@ -66,7 +63,7 @@
 
   <div>
     <button id="startBtn">Start Camera</button>
-    <button id="captureBtn" style="display:none; background-color: #28a745; color: white; border: none;">Capture &amp; Scan</button>
+    <button id="captureBtn">Capture &amp; Scan</button>
     <button id="stopBtn">Stop Camera</button>
     <button id="nextRowBtn" type="button">Next Row (Skip)</button>
   </div>
@@ -79,8 +76,8 @@
   <input id="fileInput" type="file" accept="image/*" capture="environment" />
 
   <div class="toolbar">
-    <button id="downloadBtn" style="background-color: #17a2b8; color: white; border: none;">Download CSV</button>
-    <button id="clearBtn" style="background-color: #6c757d; color: white; border: none;">Clear Table</button>
+    <button id="downloadBtn">Download CSV</button>
+    <button id="clearBtn">Clear Table</button>
   </div>
 
   <table>
@@ -130,9 +127,7 @@
           const Ctx = window.AudioContext || window.webkitAudioContext;
           if (Ctx) audioContext = new Ctx();
         }
-        if (audioContext && audioContext.state === "suspended") {
-          audioContext.resume();
-        }
+        if (audioContext && audioContext.state === "suspended") audioContext.resume();
         if (audioContext) {
           const buffer = audioContext.createBuffer(1, 1, 22050);
           const source = audioContext.createBufferSource();
@@ -198,14 +193,12 @@
           opt.textContent = d.label || ("Camera " + (i + 1));
           cameraSelect.appendChild(opt);
         });
-
         const bestRearCamera = devices.find(d =>
           /back|rear|environment/i.test(d.label || "") &&
           !/ultra|virtual|depth|tele/i.test(d.label || "")
         );
         const anyRear = devices.find(d => /back|rear|environment/i.test(d.label || ""));
         const initial = bestRearCamera ? bestRearCamera.id : (anyRear ? anyRear.id : devices[0].id);
-
         selectedCameraId = selectedCameraId && devices.some(d => d.id === selectedCameraId)
           ? selectedCameraId
           : initial;
@@ -262,91 +255,6 @@
     }
 
     async function startLiveScanner() {
-  initAudio();
-
-  await destroyScannerInstance(scanner);
-  await destroyScannerInstance(fileScanner);
-  fileScanner = null;
-
-  scanner = new Html5Qrcode("reader");
-  scanning = true;
-
-  const config = {
-    fps: 15,
-    disableFlip: false,
-    // Wide scan box for 1D barcode + QR
-    qrbox: function(viewfinderWidth, viewfinderHeight) {
-      const w = Math.min(viewfinderWidth * 0.9, 480);
-      const h = Math.min(viewfinderHeight * 0.5, 260);
-      return { width: w, height: h };
-    },
-    formatsToSupport: [
-      Html5QrcodeSupportedFormats.CODE_128,
-      Html5QrcodeSupportedFormats.CODE_39,
-      Html5QrcodeSupportedFormats.CODE_93,
-      Html5QrcodeSupportedFormats.EAN_13,
-      Html5QrcodeSupportedFormats.UPC_A,
-      Html5QrcodeSupportedFormats.QR_CODE
-    ]
-  };
-
-  const onSuccess = (text) => {
-    lastRawEl.textContent = text;
-    handleScan(text);
-  };
-
-  const tryCamera = async (cameraArg) => {
-    await scanner.start(cameraArg, config, onSuccess, () => {});
-
-    // iOS inline video fix
-    const video = document.querySelector("#reader video");
-    if (video) {
-      video.setAttribute("playsinline", "true");
-      video.setAttribute("webkit-playsinline", "true");
-      video.setAttribute("autoplay", "true");
-      video.setAttribute("muted", "true");
-      video.style.width = "100%";
-      video.style.height = "100%";
-      video.style.objectFit = "cover";
-    }
-
-    // Request higher resolution so 1D barcode lines stay sharp
-    try {
-      await scanner.applyVideoConstraints({
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-        facingMode: "environment"
-      });
-    } catch (_) {}
-
-    // Give iOS a moment to settle then apply again
-    setTimeout(async () => {
-      try {
-        await scanner.applyVideoConstraints({
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
-        });
-      } catch (_) {}
-    }, 800);
-  };
-
-  try {
-    const cameraArg = selectedCameraId
-      ? { deviceId: { exact: selectedCameraId } }
-      : { facingMode: "environment" };
-
-    await tryCamera(cameraArg);
-    statusEl.textContent = "Camera running. Hold barcode steady inside the frame.";
-  } catch (err) {
-    try {
-      await tryCamera({ facingMode: "environment" });
-      statusEl.textContent = "Camera running (default rear lens). Point at barcode.";
-    } catch (retryErr) {
-      scanning = false;
-      statusEl.textContent = "Camera error: " + retryErr;
-    }
-  }
-}
       initAudio();
 
       await destroyScannerInstance(scanner);
@@ -356,26 +264,32 @@
       scanner = new Html5Qrcode("reader");
       scanning = true;
 
-      // FIXED config:
-      // - no formatsToSupport (unreliable on iOS in v2.3.8)
-      // - no dynamic qrbox that can collapse to zero height on iOS
       const config = {
-        fps: 10,
-        disableFlip: false
+        fps: 15,
+        disableFlip: false,
+        qrbox: function(viewfinderWidth, viewfinderHeight) {
+          const w = Math.min(viewfinderWidth * 0.9, 480);
+          const h = Math.min(viewfinderHeight * 0.5, 260);
+          return { width: w, height: h };
+        },
+        formatsToSupport: [
+          Html5QrcodeSupportedFormats.CODE_128,
+          Html5QrcodeSupportedFormats.CODE_39,
+          Html5QrcodeSupportedFormats.CODE_93,
+          Html5QrcodeSupportedFormats.EAN_13,
+          Html5QrcodeSupportedFormats.UPC_A,
+          Html5QrcodeSupportedFormats.QR_CODE
+        ]
+      };
+
+      const onSuccess = (text) => {
+        lastRawEl.textContent = text;
+        handleScan(text);
       };
 
       const tryCamera = async (cameraArg) => {
-        await scanner.start(
-          cameraArg,
-          config,
-          (text) => {
-            lastRawEl.textContent = text;
-            handleScan(text);
-          },
-          () => {}
-        );
+        await scanner.start(cameraArg, config, onSuccess, () => {});
 
-        // Force iOS inline video attributes after start
         const video = document.querySelector("#reader video");
         if (video) {
           video.setAttribute("playsinline", "true");
@@ -386,6 +300,13 @@
           video.style.height = "100%";
           video.style.objectFit = "cover";
         }
+
+        try {
+          await scanner.applyVideoConstraints({
+            width: { ideal: 1280 },
+            height: { ideal: 720 }
+          });
+        } catch (_) {}
       };
 
       try {
@@ -394,7 +315,7 @@
           : { facingMode: "environment" };
 
         await tryCamera(cameraArg);
-        statusEl.textContent = "Camera running. Point at the serial barcode or QR code.";
+        statusEl.textContent = "Camera running. Hold barcode steady inside the frame.";
       } catch (err) {
         try {
           await tryCamera({ facingMode: "environment" });
