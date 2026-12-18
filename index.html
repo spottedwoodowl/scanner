@@ -54,7 +54,6 @@
     }
     #msg { border-radius:8px; padding:10px 12px; font-size:14px; font-weight:500; background:var(--okbg); color:var(--ok); overflow-wrap:anywhere; }
     #msg.warn { background:var(--warnbg); color:var(--warn); }
-    #msg button { margin-top:8px; display:block; }
     .scroll { overflow:auto; max-height:340px; }
     table { border-collapse:collapse; width:100%; font:500 12px var(--mono); white-space:nowrap; }
     th,td { border-bottom:1px solid var(--line); padding:7px 8px; text-align:left; }
@@ -128,7 +127,7 @@
     </label>
 
     <form id="manual" class="row">
-      <input type="text" id="code" class="grow" placeholder="Or type serial" autocomplete="off" autocapitalize="characters" aria-label="Serial number">
+      <input type="text" id="code" class="grow" placeholder="Or type serial" autocomplete="off" autocapitalize="characters">
       <button type="submit">Save</button>
     </form>
 
@@ -143,15 +142,11 @@
       <h2 id="sheetTitle"></h2>
       <button class="primary" id="download">Download Excel</button>
     </div>
-    <p class="muted" id="dlMsg">Tap any cell to scan or rescan it.</p>
+    <p class="muted">Tap any cell to scan or rescan it.</p>
     <div class="scroll">
       <table>
         <thead>
-          <tr>
-            <th>PC</th>
-            <th>Desktop</th>
-            <th>Monitor</th>
-          </tr>
+          <tr><th>PC</th><th>Desktop</th><th>Monitor</th></tr>
         </thead>
         <tbody id="tbody"></tbody>
       </table>
@@ -160,38 +155,26 @@
   </section>
 </main>
 
-<!-- ZXing-WASM (official build) -->
 <script src="https://fastly.jsdelivr.net/npm/zxing-wasm@3.1.9/dist/iife/index.js"></script>
-<!-- SheetJS for Excel export -->
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 
 <script>
 (function(){
   "use strict";
-
   const $ = s => document.querySelector(s);
   const storeKey = "hpAssetScannerV2";
   let rooms = JSON.parse(localStorage.getItem(storeKey) || "[]");
   let currentRoom = null;
-  let stepIndex = 0;         // 0 = desktop, 1 = monitor
+  let stepIndex = 0;
   let history = [];
-  let liveStream = null;
-  let liveLoop = null;
-  let liveBusy = false;
-  let lastSerial = "";
-  let lastSerialAt = 0;
+  let liveStream = null, liveLoop = null, liveBusy = false;
+  let lastSerial = "", lastSerialAt = 0;
 
-  // ---------- helpers ----------
   function saveRooms(){
     localStorage.setItem(storeKey, JSON.stringify(rooms));
     $("#saveState").textContent = "Saved " + new Date().toLocaleTimeString();
   }
-
-  function pcName(room, idx){
-    const pc = room.pcs[idx];
-    return `${room.loc}-${room.room}-${pc.name}`;
-  }
-
+  function pcName(room, idx){ return `${room.loc}-${room.room}-${room.pcs[idx].name}`; }
   function currentPC(){ return currentRoom.pcs[currentRoom.idx]; }
 
   function renderSetupPreview(){
@@ -251,14 +234,10 @@
       stepsEl.appendChild(d);
     });
 
-    $("#prompt").textContent = stepIndex===0
-      ? "Scan Desktop serial"
-      : "Scan Monitor serial";
-
+    $("#prompt").textContent = stepIndex===0 ? "Scan Desktop serial" : "Scan Monitor serial";
     $("#hint").textContent = stepIndex===0
-      ? "Live: point at the PC barcode (top label). Or tap Take photo."
-      : "Live: point at the Monitor QR or Serial No. text.";
-
+      ? "Live: point at PC barcode (top label). Or tap Take photo."
+      : "Live: point at Monitor QR or Serial No. text.";
     $("#undo").disabled = history.length === 0;
     $("#sheetTitle").textContent = `${currentRoom.loc}-${currentRoom.room}`;
     renderSheet();
@@ -287,20 +266,15 @@
   }
 
   function advanceStep(){
-    if(stepIndex === 0){
-      stepIndex = 1;
-      renderRoom();
-    } else {
+    if(stepIndex === 0){ stepIndex = 1; renderRoom(); }
+    else {
       stepIndex = 0;
-      if(currentRoom.idx < currentRoom.pcs.length - 1){
-        currentRoom.idx++;
-      }
+      if(currentRoom.idx < currentRoom.pcs.length - 1) currentRoom.idx++;
       saveRooms();
       renderRoom();
     }
   }
 
-  // ---------- serial extraction ----------
   function extractSerial(raw){
     const up = String(raw||"").trim().toUpperCase();
     if(/^[A-Z0-9]{10}$/.test(up)) return up;
@@ -318,7 +292,6 @@
   }
   function clearMsg(){ $("#msg").hidden = true; }
 
-  // ---------- saving ----------
   function saveSerial(serial){
     if(!serial) return;
     const pc = currentPC();
@@ -347,40 +320,26 @@
     msg("Undone.");
   }
 
-  // ---------- ZXing-WASM options ----------
+  // ZXing-WASM
   const ZX_OPTS = {
-    tryHarder: true,
-    tryRotate: true,
-    tryInvert: true,
-    tryDownscale: true,
-    formats: ["Code128","Code39","QRCode"],
-    maxNumberOfSymbols: 3
+    tryHarder:true, tryRotate:true, tryInvert:true, tryDownscale:true,
+    formats:["Code128","Code39","QRCode"], maxNumberOfSymbols:3
   };
 
-  async function detectFromImageData(imgData, w, h, opts){
+  async function detectFromImageData(imgData, w, h){
     try {
-      // zxing-wasm 3.x accepts RGBA Uint8ClampedArray via readBarcodesFromPixels
-      const res = await ZXingWASM.readBarcodesFromPixels(imgData, w, h, opts || ZX_OPTS);
-      return res.map(r => r.text).filter(Boolean);
-    } catch(e){
-      return [];
-    }
+      const res = await ZXingWASM.readBarcodesFromPixels(imgData, w, h, ZX_OPTS);
+      return res.map(r=>r.text).filter(Boolean);
+    } catch(e){ return []; }
   }
 
-  // ---------- multi-pass photo decode ----------
   async function loadImage(file){
     const url = URL.createObjectURL(file);
     try {
       const img = new Image();
-      await new Promise((res, rej)=>{
-        img.onload = res;
-        img.onerror = rej;
-        img.src = url;
-      });
+      await new Promise((res,rej)=>{ img.onload=res; img.onerror=rej; img.src=url; });
       return img;
-    } finally {
-      setTimeout(()=> URL.revokeObjectURL(url), 2000);
-    }
+    } finally { setTimeout(()=>URL.revokeObjectURL(url), 2000); }
   }
 
   function cropToCanvas(img, cx, cy, cw, ch, outW){
@@ -389,8 +348,7 @@
     c.width = Math.max(1, outW);
     c.height = Math.max(1, outH);
     const ctx = c.getContext("2d", { willReadFrequently:true });
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, cx, cy, cw, ch, 0, 0, c.width, c.height);
     return c;
   }
@@ -400,17 +358,14 @@
     const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
     const d = data.data;
     let sum = 0;
+    for(let i=0;i<d.length;i+=4) sum += 0.299*d[i]+0.587*d[i+1]+0.114*d[i+2];
+    const th = (sum/(d.length/4)) * 0.95;
     for(let i=0;i<d.length;i+=4){
-      sum += 0.299*d[i] + 0.587*d[i+1] + 0.114*d[i+2];
-    }
-    const avg = sum / (d.length/4);
-    const th = avg * 0.95;
-    for(let i=0;i<d.length;i+=4){
-      const g = 0.299*d[i] + 0.587*d[i+1] + 0.114*d[i+2];
-      const bw = g > th ? 0 : 255;  // bright QR/text -> black on white
+      const g = 0.299*d[i]+0.587*d[i+1]+0.114*d[i+2];
+      const bw = g > th ? 0 : 255;
       d[i]=d[i+1]=d[i+2]=bw;
     }
-    ctx.putImageData(data, 0, 0);
+    ctx.putImageData(data,0,0);
     return canvas;
   }
 
@@ -418,81 +373,61 @@
     const img = await loadImage(file);
     const iw = img.naturalWidth || img.width;
     const ih = img.naturalHeight || img.height;
-
     const baseW = Math.min(iw, 1600);
     const passes = [
       cropToCanvas(img, 0, 0, iw, ih, baseW),
       cropToCanvas(img, iw*0.15, ih*0.15, iw*0.70, ih*0.70, baseW),
-      cropToCanvas(img, iw*0.25, ih*0.25, iw*0.50, ih*0.50, Math.min(Math.round(iw*1.4), 1800)),
-      cropToCanvas(img, iw*0.45, ih*0.35, iw*0.55, ih*0.55, baseW),
+      cropToCanvas(img, iw*0.25, ih*0.25, iw*0.50, ih*0.50, Math.min(Math.round(iw*1.4),1800)),
+      cropToCanvas(img, iw*0.45, ih*0.35, iw*0.55, ih*0.55, baseW)
     ];
 
-    async function runPasses(list){
+    async function run(list){
       for(const c of list){
         const ctx = c.getContext("2d", { willReadFrequently:true });
-        const imgData = ctx.getImageData(0, 0, c.width, c.height);
-        const texts = await detectFromImageData(imgData.data, c.width, c.height, ZX_OPTS);
+        const imgData = ctx.getImageData(0,0,c.width,c.height);
+        const texts = await detectFromImageData(imgData.data, c.width, c.height);
         if(texts.length) return texts;
       }
       return [];
     }
 
-    // 1) normal
-    let found = await runPasses(passes);
+    let found = await run(passes);
     if(found.length) return found;
 
-    // 2) inverted binarized (HP monitor white-on-dark QR)
-    const invPasses = passes.map(c=>{
+    const inv = passes.map(c=>{
       const copy = document.createElement("canvas");
       copy.width = c.width; copy.height = c.height;
-      copy.getContext("2d").drawImage(c, 0, 0);
+      copy.getContext("2d").drawImage(c,0,0);
       return invertBinarize(copy);
     });
-    found = await runPasses(invPasses);
-    return found;
+    return run(inv);
   }
 
-  // ---------- photo handler ----------
   $("#photo").addEventListener("change", async e=>{
     const file = e.target.files && e.target.files[0];
     if(!file) return;
     clearMsg();
-    msg("Decoding photo with ZXing-WASM (multi-pass)…");
+    msg("Decoding photo (multi-pass ZXing-WASM)…");
     try {
       const texts = await decodePhotoMultiPass(file);
-      if(!texts.length){
-        msg("No code found in photo. Try closer/brighter, or use live camera.", true);
-        return;
-      }
+      if(!texts.length){ msg("No code found. Try closer/brighter, or use live camera.", true); return; }
       const serial = extractSerial(texts[0]);
-      if(!serial){
-        msg("Raw: " + texts[0] + " (not a 10-char serial).", true);
-        return;
-      }
+      if(!serial){ msg("Raw: " + texts[0] + " (not a 10-char serial).", true); return; }
       saveSerial(serial);
     } catch(err){
       msg("Decode error: " + (err.message || err), true);
-    } finally {
-      e.target.value = "";
-    }
+    } finally { e.target.value = ""; }
   });
 
-  // ---------- live mode ----------
+  // Live mode
   async function startLive(){
     clearMsg();
     msg("Starting live camera…");
     try {
-      liveStream = await navigator.mediaDevices.getUserMedia({
-        video:{ facingMode:{ ideal:"environment" } },
-        audio:false
-      });
-    } catch(err){
-      msg("Camera error: " + (err.message || err), true);
-      return;
-    }
+      liveStream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:{ ideal:"environment" } }, audio:false });
+    } catch(err){ msg("Camera error: " + (err.message || err), true); return; }
 
-    const wrap = $("#videoWrap");
-    const v = $("#video");
+    const wrap = $("#videoWrap"), v = $("#video");
     wrap.hidden = false;
     v.srcObject = liveStream;
     await v.play().catch(()=>{});
@@ -505,18 +440,16 @@
         liveBusy = true;
         try {
           const c = document.createElement("canvas");
-          c.width = v.videoWidth;
-          c.height = v.videoHeight;
+          c.width = v.videoWidth; c.height = v.videoHeight;
           const ctx = c.getContext("2d", { willReadFrequently:true });
-          ctx.drawImage(v, 0, 0, c.width, c.height);
-          const imgData = ctx.getImageData(0, 0, c.width, c.height);
-          const texts = await detectFromImageData(imgData.data, c.width, c.height, ZX_OPTS);
+          ctx.drawImage(v,0,0,c.width,c.height);
+          const imgData = ctx.getImageData(0,0,c.width,c.height);
+          const texts = await detectFromImageData(imgData.data, c.width, c.height);
           if(texts.length){
             const serial = extractSerial(texts[0]);
             const now = Date.now();
             if(serial && (serial !== lastSerial || now - lastSerialAt > 1500)){
-              lastSerial = serial;
-              lastSerialAt = now;
+              lastSerial = serial; lastSerialAt = now;
               saveSerial(serial);
             }
           }
@@ -531,23 +464,18 @@
   function stopLive(){
     if(liveLoop){ cancelAnimationFrame(liveLoop); liveLoop = null; }
     if(liveStream){ liveStream.getTracks().forEach(t=>t.stop()); liveStream = null; }
-    const v = $("#video");
-    v.srcObject = null;
+    const v = $("#video"); v.srcObject = null;
     $("#videoWrap").hidden = true;
     $("#live").hidden = false;
     $("#stopLive").hidden = true;
     liveBusy = false;
   }
 
-  // ---------- Excel export ----------
+  // Export Excel
   $("#download").addEventListener("click", ()=>{
     const rows = [["PC","Desktop Serial","Monitor Serial"]];
     currentRoom.pcs.forEach(pc=>{
-      rows.push([
-        `${currentRoom.loc}-${currentRoom.room}-${pc.name}`,
-        pc.desktop || "",
-        pc.monitor || ""
-      ]);
+      rows.push([`${currentRoom.loc}-${currentRoom.room}-${pc.name}`, pc.desktop||"", pc.monitor||""]);
     });
     const ws = XLSX.utils.aoa_to_sheet(rows);
     const wb = XLSX.utils.book_new();
@@ -556,7 +484,7 @@
     msg("Excel downloaded.");
   });
 
-  // ---------- setup buttons ----------
+  // Setup
   $("#loc").addEventListener("input", renderSetupPreview);
   $("#room").addEventListener("input", renderSetupPreview);
   $("#first").addEventListener("input", renderSetupPreview);
@@ -564,39 +492,21 @@
   $("#start").addEventListener("click", ()=>{
     const loc = ($("#loc").value || "HP").toUpperCase();
     const room = ($("#room").value || "HW3").toUpperCase();
-    const first = parseInt($("#first").value || "0", 10);
-    const last = parseInt($("#last").value || "0", 10);
-    if(isNaN(first) || isNaN(last) || last < first){
-      alert("Please check first/last computer range."); return;
-    }
+    const first = parseInt($("#first").value || "0",10);
+    const last = parseInt($("#last").value || "0",10);
+    if(isNaN(first) || isNaN(last) || last < first){ alert("Check first/last computer."); return; }
     const pcs = [];
-    for(let i=first;i<=last;i++){
-      pcs.push({ name:String(i).padStart(2,"0"), desktop:"", monitor:"" });
-    }
-    const r = { loc, room, pcs, idx:0 };
-    rooms.push(r);
+    for(let i=first;i<=last;i++) pcs.push({ name:String(i).padStart(2,"0"), desktop:"", monitor:"" });
+    rooms.push({ loc, room, pcs, idx:0 });
     saveRooms();
     openRoom(rooms.length-1);
   });
 
-  $("#back").addEventListener("click", ()=>{
-    stopLive();
-    currentRoom = null;
-    showSetup();
-  });
-
-  $("#prev").addEventListener("click", ()=>{
-    if(!currentRoom) return;
-    if(currentRoom.idx > 0){ currentRoom.idx--; stepIndex=0; renderRoom(); }
-  });
-  $("#next").addEventListener("click", ()=>{
-    if(!currentRoom) return;
-    if(currentRoom.idx < currentRoom.pcs.length-1){ currentRoom.idx++; stepIndex=0; renderRoom(); }
-  });
-
+  $("#back").addEventListener("click", ()=>{ stopLive(); currentRoom=null; showSetup(); });
+  $("#prev").addEventListener("click", ()=>{ if(currentRoom && currentRoom.idx>0){ currentRoom.idx--; stepIndex=0; renderRoom(); } });
+  $("#next").addEventListener("click", ()=>{ if(currentRoom && currentRoom.idx<currentRoom.pcs.length-1){ currentRoom.idx++; stepIndex=0; renderRoom(); } });
   $("#skip").addEventListener("click", skipItem);
   $("#undo").addEventListener("click", undoLast);
-
   $("#manual").addEventListener("submit", e=>{
     e.preventDefault();
     const raw = $("#code").value.trim().toUpperCase();
@@ -605,20 +515,15 @@
     $("#code").value = "";
     saveSerial(serial);
   });
-
   $("#live").addEventListener("click", startLive);
   $("#stopLive").addEventListener("click", stopLive);
-
   $("#remove").addEventListener("click", ()=>{
     if(!currentRoom) return;
     if(!confirm("Remove this room?")) return;
     rooms = rooms.filter(r=> r !== currentRoom);
-    saveRooms();
-    currentRoom = null;
-    showSetup();
+    saveRooms(); currentRoom=null; showSetup();
   });
 
-  // ---------- init ----------
   renderSetupPreview();
   showSetup();
 })();
