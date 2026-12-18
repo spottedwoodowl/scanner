@@ -5,9 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover" />
   <title>HP PC / Monitor Serial Scanner</title>
 
+  <!-- ZXing WASM for 1D barcode / QR live scanning -->
   <script src="https://unpkg.com/barcode-detector@3.1.1/dist/barcode-detector.umd.js"></script>
   <script src="https://unpkg.com/jsqr@1.4.0/dist/jsQR.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <!-- Tesseract.js for OCR photo mode -->
   <script src="https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 
   <style>
@@ -19,7 +21,7 @@
     #nextRowBtn { background: #fff3cd; border: 1px solid #d39e00; font-weight: 600; color: #856404; }
     #acceptRawBtn { background: #ff9800; color: white; border: none; font-weight: 600; }
     #captureBtn { background-color: #28a745; color: white; border: none; display: none; }
-    #ocrBtn { background-color: #6f42c1; color: white; border: none; font-weight: 600; }
+    #ocrBtn { background-color: #6f42c1; color: white; border: none; font-weight: 600; padding: 14px 20px; font-size: 17px; }
     #downloadBtn { background-color: #17a2b8; color: white; border: none; }
     #clearBtn { background-color: #6c757d; color: white; border: none; }
     #torchBtn { background: #444; color: #fff; border: none; }
@@ -72,9 +74,9 @@
   </div>
 
   <div>
-    <button id="startBtn">Start Camera</button>
+    <button id="startBtn">Start Camera (PC Barcode)</button>
     <button id="captureBtn">Capture &amp; Scan</button>
-    <button id="ocrBtn">OCR Photo (Read Text)</button>
+    <button id="ocrBtn">📷 OCR Photo (Monitor Serial)</button>
     <button id="stopBtn">Stop Camera</button>
     <button id="torchBtn">Torch</button>
     <label id="zoomBox">Zoom <input id="zoomRange" type="range" min="1" max="5" step="0.5" value="1"></label>
@@ -83,7 +85,7 @@
   </div>
 
   <div id="modeIndicator" class="mode-pc">Next: PC Serial (Barcode)</div>
-  <p id="status">Tap Start Camera to begin scanning.</p>
+  <p id="status">Tap Start Camera to scan PC barcode, or use OCR Photo for Monitor Serial.</p>
   <div>Last raw decode: <span id="lastRaw">—</span></div>
 
   <div id="reader"></div>
@@ -113,7 +115,7 @@
       const upper = String(rawText || "").trim().toUpperCase();
       if (!upper) return null;
       if (SERIAL_EXACT_REGEX.test(upper)) return upper;
-      const labeledMatch = upper.match(/\b(?:S|SN|SER|SERIAL)[:=\s-]*([A-Z0-9]{10})\b/);
+      const labeledMatch = upper.match(/\b(?:S|SN|SER|SERIAL)\s*(?:NO\.?|NUMBER)?\s*[:.\-]?\s*([A-Z0-9]{10})\b/);
       if (labeledMatch && labeledMatch[1]) return labeledMatch[1];
       const tokens = upper.split(/[^A-Z0-9]+/).filter(Boolean);
       return tokens.find(t => SERIAL_EXACT_REGEX.test(t)) || null;
@@ -122,7 +124,7 @@
     function isProductNumber(rawText) {
       const upper = String(rawText || "").trim().toUpperCase();
       if (PRODUCT_EXACT_REGEX.test(upper)) return true;
-      return /\b(?:P|PN|PROD|PRODUCT)[:=\s-]*[A-Z0-9]{6,8}\b/.test(upper);
+      return /\b(?:P|PN|PROD|PRODUCT)\s*[:=\s-]*[A-Z0-9]{6,8}\b/.test(upper);
     }
 
     let fileScanner = null;
@@ -245,7 +247,7 @@
         modeEl.textContent = "Next: PC Serial (Barcode)";
         modeEl.className = "mode-pc";
       } else {
-        modeEl.textContent = "Next: Monitor Serial (QR Code)";
+        modeEl.textContent = "Next: Monitor Serial (QR or OCR Photo)";
         modeEl.className = "mode-monitor";
       }
     }
@@ -515,7 +517,7 @@
       }
     });
 
-    // ===== OCR with strong preprocessing =====
+    // ===== OCR with strong preprocessing for HP Monitor label =====
     function loadImageFile(file) {
       return new Promise((resolve, reject) => {
         const img = new Image();
@@ -534,13 +536,13 @@
       const iw = img.naturalWidth || img.width;
       const ih = img.naturalHeight || img.height;
 
-      // Crop center 80% width, 50% height where "Serial No.:" sits
+      // Focus crop on center-right lower region where "Serial No.:" sits
       const cropW = Math.floor(iw * 0.85);
       const cropH = Math.floor(ih * 0.55);
       const sx = Math.floor((iw - cropW) / 2);
       const sy = Math.floor((ih - cropH) / 2);
 
-      const outW = Math.min(Math.floor(cropW * 1.5), 1600);
+      const outW = Math.min(Math.floor(cropW * 1.6), 1600);
       const outH = Math.floor(outW * (cropH / cropW));
 
       const canvas = document.createElement("canvas");
@@ -561,8 +563,7 @@
       }
       const avg = sum / (d.length / 4);
 
-      // HP monitor labels are white/light-grey text on dark background.
-      // We invert: bright text -> black (0), dark background -> white (255).
+      // White/light-grey text on dark matte background -> invert to black text on white
       const threshold = avg * 0.95;
       for (let i = 0; i < d.length; i += 4) {
         const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
@@ -605,10 +606,12 @@
           lastRawEl.textContent = match[1];
           handleScan(match[1], true);
         } else {
+          // Fallback: find any 10-character alphanumeric starting with common HP prefixes
           const tokens = text.toUpperCase().split(/[^A-Z0-9]+/).filter(t => t.length === 10);
-          if (tokens.length > 0) {
-            lastRawEl.textContent = tokens[0];
-            handleScan(tokens[0], true);
+          const hpToken = tokens.find(t => /^(1H|4CE|5CD|8CC)/.test(t)) || tokens[0];
+          if (hpToken) {
+            lastRawEl.textContent = hpToken;
+            handleScan(hpToken, true);
           } else {
             beepError();
             statusEl.textContent = "OCR could not find a 10-character serial. Try a closer, sharper photo.";
@@ -689,7 +692,7 @@
       if (currentMode === "computer") {
         setSlot(0, serial);
         beepSuccess();
-        statusEl.textContent = "✓ PC Serial accepted: " + serial + " → Scan Monitor QR.";
+        statusEl.textContent = "✓ PC Serial accepted: " + serial + " → Scan Monitor QR or use OCR Photo.";
         currentMode = "monitor";
         updateModeIndicator();
       } else {
