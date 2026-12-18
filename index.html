@@ -45,13 +45,7 @@
     .step.done { background:var(--okbg); }
     .step.done span { color:var(--ok); }
     .step.now { border:2px solid var(--accent); }
-    #videoWrap { position:relative; }
     #video { width:100%; aspect-ratio:4/3; object-fit:cover; border-radius:8px; background:#000; }
-    #scanBox {
-      position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
-      width:70%; height:45%; border:2px solid #ffd54f; border-radius:6px;
-      pointer-events:none; box-shadow:0 0 0 9999px rgba(0,0,0,.25);
-    }
     #msg { border-radius:8px; padding:10px 12px; font-size:14px; font-weight:500; background:var(--okbg); color:var(--ok); overflow-wrap:anywhere; }
     #msg.warn { background:var(--warnbg); color:var(--warn); }
     .scroll { overflow:auto; max-height:340px; }
@@ -113,18 +107,15 @@
     </div>
     <div id="msg" role="status" hidden></div>
 
-    <div id="videoWrap" hidden>
-      <video id="video" playsinline muted></video>
-      <div id="scanBox"></div>
-    </div>
+    <video id="video" playsinline muted hidden></video>
 
-    <button id="live" class="primary big">📹 Use live camera</button>
-    <button id="stopLive" class="big" hidden>⏹ Stop live camera</button>
-
-    <label class="btn big" id="photoBtn">
-      📷 Take photo of the code
+    <label class="btn primary big" id="photoBtn">
+      Take photo of the code
       <input class="sr" type="file" id="photo" accept="image/*" capture="environment">
     </label>
+
+    <button id="live" class="big">Use live camera</button>
+    <button id="stopLive" class="big" hidden>Stop live camera</button>
 
     <form id="manual" class="row">
       <input type="text" id="code" class="grow" placeholder="Or type serial" autocomplete="off" autocapitalize="characters">
@@ -155,22 +146,24 @@
   </section>
 </main>
 
+<!-- Official ZXing-WASM bundle (same family as your working file) -->
 <script src="https://fastly.jsdelivr.net/npm/zxing-wasm@3.1.9/dist/iife/index.js"></script>
+<!-- SheetJS for Excel export -->
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 
 <script>
 (function(){
   "use strict";
   const $ = s => document.querySelector(s);
-  const storeKey = "hpAssetScannerV2";
+  const storeKey = "hpAssetScannerV3";
   let rooms = JSON.parse(localStorage.getItem(storeKey) || "[]");
   let currentRoom = null;
-  let stepIndex = 0;         // 0 = desktop, 1 = monitor
+  let stepIndex = 0;   // 0 = desktop, 1 = monitor
   let history = [];
-  let liveStream = null, liveLoop = null, liveBusy = false;
-  let liveActive = false;    // true when live camera is running
+  let liveStream = null, liveLoop = null, liveBusy = false, liveActive = false;
   let lastSerial = "", lastSerialAt = 0;
 
+  // ---------- helpers ----------
   function saveRooms(){
     localStorage.setItem(storeKey, JSON.stringify(rooms));
     $("#saveState").textContent = "Saved " + new Date().toLocaleTimeString();
@@ -203,7 +196,6 @@
     $("#setup").hidden = false;
     $("#scan").hidden = true;
     $("#sheet").hidden = true;
-    $("#videoWrap").hidden = true;
     renderSaved();
   }
 
@@ -237,8 +229,8 @@
 
     $("#prompt").textContent = stepIndex===0 ? "Scan Desktop serial" : "Scan Monitor serial";
     $("#hint").textContent = stepIndex===0
-      ? "Live: point at the PC barcode (top label). Or tap Take photo."
-      : "Live: point at the Monitor QR or Serial No. text.";
+      ? "Take photo of the PC barcode (top label), or use live camera."
+      : "Take photo of the Monitor QR or Serial No. text, or use live camera.";
     $("#undo").disabled = history.length === 0;
     $("#sheetTitle").textContent = `${currentRoom.loc}-${currentRoom.room}`;
     renderSheet();
@@ -270,15 +262,11 @@
     if(stepIndex === 0){
       stepIndex = 1;
       renderRoom();
-      // camera loop stays active automatically → continues scanning Monitor
     } else {
       stepIndex = 0;
-      if(currentRoom.idx < currentRoom.pcs.length - 1){
-        currentRoom.idx++;
-      }
+      if(currentRoom.idx < currentRoom.pcs.length - 1) currentRoom.idx++;
       saveRooms();
       renderRoom();
-      // camera loop stays active automatically → continues next Desktop
     }
   }
 
@@ -327,118 +315,60 @@
     msg("Undone.");
   }
 
-  // ZXing-WASM options
+  // ===== ZXing-WASM decode options — same as your working Lab asset scanner =====
   const ZX_OPTS = {
-    tryHarder:true, tryRotate:true, tryInvert:true, tryDownscale:true,
-    formats:["Code128","Code39","QRCode"], maxNumberOfSymbols:3
+    tryHarder: true,
+    tryRotate: true,
+    tryInvert: true,
+    tryDownscale: true,
+    formats: ["Code128", "Code39", "Code93", "EAN13", "QRCode"],
+    maxNumberOfSymbols: 3
   };
 
-  async function detectFromImageData(imgData, w, h){
+  async function decodePixels(imgData, w, h){
     try {
       const res = await ZXingWASM.readBarcodesFromPixels(imgData, w, h, ZX_OPTS);
       return res.map(r=>r.text).filter(Boolean);
-    } catch(e){ return []; }
-  }
-
-  // ===== Photo multi-pass =====
-  async function loadImage(file){
-    const url = URL.createObjectURL(file);
-    try {
-      const img = new Image();
-      await new Promise((res,rej)=>{ img.onload=res; img.onerror=rej; img.src=url; });
-      return img;
-    } finally { setTimeout(()=>URL.revokeObjectURL(url), 2000); }
-  }
-
-  function cropToCanvas(img, cx, cy, cw, ch, outW){
-    const outH = Math.round(outW * (ch / cw));
-    const c = document.createElement("canvas");
-    c.width = Math.max(1, outW);
-    c.height = Math.max(1, outH);
-    const ctx = c.getContext("2d", { willReadFrequently:true });
-    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(img, cx, cy, cw, ch, 0, 0, c.width, c.height);
-    return c;
-  }
-
-  function invertBinarize(canvas){
-    const ctx = canvas.getContext("2d", { willReadFrequently:true });
-    const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const d = data.data;
-    let sum = 0;
-    for(let i=0;i<d.length;i+=4) sum += 0.299*d[i]+0.587*d[i+1]+0.114*d[i+2];
-    const th = (sum/(d.length/4)) * 0.95;
-    for(let i=0;i<d.length;i+=4){
-      const g = 0.299*d[i]+0.587*d[i+1]+0.114*d[i+2];
-      const bw = g > th ? 0 : 255;
-      d[i]=d[i+1]=d[i+2]=bw;
-    }
-    ctx.putImageData(data,0,0);
-    return canvas;
-  }
-
-  async function decodePhotoMultiPass(file){
-    const img = await loadImage(file);
-    const iw = img.naturalWidth || img.width;
-    const ih = img.naturalHeight || img.height;
-    const baseW = Math.min(iw, 1600);
-    const passes = [
-      cropToCanvas(img, 0, 0, iw, ih, baseW),
-      cropToCanvas(img, iw*0.15, ih*0.15, iw*0.70, ih*0.70, baseW),
-      cropToCanvas(img, iw*0.25, ih*0.25, iw*0.50, ih*0.50, Math.min(Math.round(iw*1.4),1800)),
-      cropToCanvas(img, iw*0.45, ih*0.35, iw*0.55, ih*0.55, baseW)
-    ];
-
-    async function run(list){
-      for(const c of list){
-        const ctx = c.getContext("2d", { willReadFrequently:true });
-        const imgData = ctx.getImageData(0,0,c.width,c.height);
-        const texts = await detectFromImageData(imgData.data, c.width, c.height);
-        if(texts.length) return texts;
-      }
+    } catch(e){
       return [];
     }
-
-    let found = await run(passes);
-    if(found.length) return found;
-
-    const inv = passes.map(c=>{
-      const copy = document.createElement("canvas");
-      copy.width = c.width; copy.height = c.height;
-      copy.getContext("2d").drawImage(c,0,0);
-      return invertBinarize(copy);
-    });
-    return run(inv);
   }
 
+  // ===== Photo mode using readBarcodesFromImage (same as your working code) =====
   $("#photo").addEventListener("change", async e=>{
     const file = e.target.files && e.target.files[0];
     if(!file) return;
     clearMsg();
-    msg("Decoding photo (multi-pass ZXing-WASM)…");
+    msg("Decoding photo with ZXing-WASM…");
     try {
-      const texts = await decodePhotoMultiPass(file);
-      if(!texts.length){ msg("No code found. Try closer/brighter, or use live camera.", true); return; }
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const res = await ZXingWASM.readBarcodesFromImage(buf, ZX_OPTS);
+      const texts = res.map(r=>r.text).filter(Boolean);
+      if(!texts.length){ msg("No code found in photo. Try closer/brighter.", true); return; }
       const serial = extractSerial(texts[0]);
       if(!serial){ msg("Raw: " + texts[0] + " (not a 10-char serial).", true); return; }
       saveSerial(serial);
     } catch(err){
       msg("Decode error: " + (err.message || err), true);
-    } finally { e.target.value = ""; }
+    } finally {
+      e.target.value = "";
+    }
   });
 
-  // ===== Live mode: continuous scanning until valid serial =====
+  // ===== Live mode: continuous full-frame decoding, same as your working code =====
   async function startLive(){
     clearMsg();
     msg("Starting live camera…");
     try {
-      liveStream = await navigator.mediaDevices.getUserMedia({
-        video:{ facingMode:{ ideal:"environment" } }, audio:false
-      });
-    } catch(err){ msg("Camera error: " + (err.message || err), true); return; }
+      // Same as working Lab asset scanner: do NOT force facingMode
+      liveStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    } catch(err){
+      msg("Camera error: " + (err.message || err), true);
+      return;
+    }
 
-    const wrap = $("#videoWrap"), v = $("#video");
-    wrap.hidden = false;
+    const v = $("#video");
+    v.hidden = false;
     v.srcObject = liveStream;
     await v.play().catch(()=>{});
     $("#live").hidden = true;
@@ -452,11 +382,12 @@
         liveBusy = true;
         try {
           const c = document.createElement("canvas");
-          c.width = v.videoWidth; c.height = v.videoHeight;
+          c.width = v.videoWidth;
+          c.height = v.videoHeight;
           const ctx = c.getContext("2d", { willReadFrequently:true });
-          ctx.drawImage(v,0,0,c.width,c.height);
-          const imgData = ctx.getImageData(0,0,c.width,c.height);
-          const texts = await detectFromImageData(imgData.data, c.width, c.height);
+          ctx.drawImage(v, 0, 0, c.width, c.height);
+          const imgData = ctx.getImageData(0, 0, c.width, c.height);
+          const texts = await decodePixels(imgData.data, c.width, c.height);
           if(texts.length){
             const serial = extractSerial(texts[0]);
             const now = Date.now();
@@ -464,7 +395,7 @@
               lastSerial = serial;
               lastSerialAt = now;
               saveSerial(serial);
-              // DO NOT stop liveLoop; step advances and next target is scanned automatically
+              // loop continues → auto scan next target (Monitor / next PC)
             }
           }
         } catch(_){}
@@ -479,8 +410,9 @@
     liveActive = false;
     if(liveLoop){ cancelAnimationFrame(liveLoop); liveLoop = null; }
     if(liveStream){ liveStream.getTracks().forEach(t=>t.stop()); liveStream = null; }
-    const v = $("#video"); v.srcObject = null;
-    $("#videoWrap").hidden = true;
+    const v = $("#video");
+    v.srcObject = null;
+    v.hidden = true;
     $("#live").hidden = false;
     $("#stopLive").hidden = true;
     liveBusy = false;
