@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HP PC / Monitor Asset Scanner</title>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg:#eef1f4; --card:#fff; --ink:#17212b; --muted:#586674; --line:#d3dae1;
+      --accent:#1457c4; --onaccent:#fff; --ok:#17754a; --okbg:#e3f3ea;
+      --warn:#8a5300; --warnbg:#fdf0d8;
+      --sans:"IBM Plex Sans",system-ui,sans-serif;
+      --mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg:#10161d; --card:#18212b; --ink:#e6ecf2; --muted:#9aa9b8; --line:#2d3a48;
+        --accent:#6ea8ff; --onaccent:#08111f; --ok:#5fd29b; --okbg:#12301f;
+        --warn:#f0bd65; --warnbg:#33270f; color-scheme:dark;
+      }
+    }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 var(--sans); }
+    main { max-width:620px; margin:0 auto; padding:16px; display:flex; flex-direction:column; gap:14px; }
+    [hidden] { display:none !important; }
+    h1 { font-size:22px; margin:0; }
+    h2 { font-size:17px; margin:0; }
+    .muted { color:var(--muted); font-size:14px; margin:0; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; display:flex; flex-direction:column; gap:12px; }
+    .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    .row>.grow { flex:1 1 130px; min-width:0; }
+    label.f { display:flex; flex-direction:column; gap:4px; font-size:14px; font-weight:500; }
+    input[type=text] { width:100%; font:500 16px var(--mono); padding:11px 12px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); }
+    button,.btn { font:600 15px var(--sans); padding:11px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; text-align:center; }
+    .primary { background:var(--accent); border-color:var(--accent); color:var(--onaccent); }
+    .big { font-size:18px; padding:16px; display:block; }
+    button:disabled { opacity:.45; cursor:default; }
+    :focus-visible,label.btn:focus-within { outline:3px solid var(--accent); outline-offset:2px; }
+    .sr { position:absolute; width:1px; height:1px; opacity:0; }
+    .pcname { font:600 30px var(--mono); overflow-wrap:anywhere; }
+    .steps { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+    .step { text-align:left; display:flex; flex-direction:column; gap:2px; min-height:62px; }
+    .step span { font:500 13px var(--mono); color:var(--muted); overflow-wrap:anywhere; }
+    .step.done { background:var(--okbg); }
+    .step.done span { color:var(--ok); }
+    .step.now { border:2px solid var(--accent); }
+    #video { width:100%; aspect-ratio:4/3; object-fit:cover; border-radius:8px; background:#000; }
+    #msg { border-radius:8px; padding:10px 12px; font-size:14px; font-weight:500; background:var(--okbg); color:var(--ok); overflow-wrap:anywhere; }
+    #msg.warn { background:var(--warnbg); color:var(--warn); }
+    #msg button { margin-top:8px; display:block; }
+    .scroll { overflow:auto; max-height:340px; }
+    table { border-collapse:collapse; width:100%; font:500 12px var(--mono); white-space:nowrap; }
+    th,td { border-bottom:1px solid var(--line); padding:7px 8px; text-align:left; }
+    th { position:sticky; top:0; background:var(--card); font:600 12px var(--sans); }
+    td button { font:inherit; border:0; background:none; padding:2px 0; min-width:44px; border-radius:0; }
+    tr.cur { background:var(--bg); }
+  </style>
+</head>
+<body>
+<main>
+  <header class="row" style="justify-content:space-between">
+    <h1>HP PC / Monitor Asset Scanner</h1>
+    <p class="muted" id="saveState">Saved in this browser</p>
+  </header>
+
+  <section id="setup" class="card">
+    <h2>Set up a room</h2>
+    <div class="row">
+      <label class="f grow">Location
+        <input type="text" id="loc" placeholder="HP" autocapitalize="characters" autocomplete="off">
+      </label>
+      <label class="f grow">Room number
+        <input type="text" id="room" placeholder="HW3" autocapitalize="characters" autocomplete="off">
+      </label>
+    </div>
+    <div class="row">
+      <label class="f grow">First computer
+        <input type="text" id="first" value="00" inputmode="numeric">
+      </label>
+      <label class="f grow">Last computer
+        <input type="text" id="last" placeholder="41" inputmode="numeric">
+      </label>
+    </div>
+    <p class="muted" id="preview">Computers will be named like HP-HW3-00.</p>
+    <button class="primary big" id="start">Start scanning</button>
+  </section>
+
+  <section id="saved" class="card" hidden>
+    <h2>Continue a room</h2>
+    <div id="savedList" style="display:flex;flex-direction:column;gap:8px"></div>
+  </section>
+
+  <section id="scan" class="card" hidden>
+    <div class="row" style="justify-content:space-between">
+      <button id="back">Rooms</button>
+      <p class="muted" id="progress"></p>
+    </div>
+    <div class="row" style="justify-content:space-between">
+      <button id="prev" aria-label="Previous computer">&#8249;</button>
+      <div class="pcname" id="pcName"></div>
+      <button id="next" aria-label="Next computer">&#8250;</button>
+    </div>
+    <div class="steps" id="steps"></div>
+    <div>
+      <h2 id="prompt"></h2>
+      <p class="muted" id="hint"></p>
+    </div>
+    <div id="msg" role="status" hidden></div>
+
+    <video id="video" playsinline muted hidden></video>
+
+    <label class="btn primary big" id="photoBtn">
+      📷 Take photo of the code
+      <input class="sr" type="file" id="photo" accept="image/*" capture="environment">
+    </label>
+
+    <button id="live" class="big">📹 Use live camera</button>
+    <button id="stopLive" class="big" hidden>⏹ Stop live camera</button>
+
+    <form id="manual" class="row">
+      <input type="text" id="code" class="grow" placeholder="Or type serial" autocomplete="off" autocapitalize="characters" aria-label="Serial number">
+      <button type="submit">Save</button>
+    </form>
+
+    <div class="row">
+      <button id="skip" class="grow">Skip this item</button>
+      <button id="undo" class="grow" disabled>Undo last</button>
+    </div>
+  </section>
+
+  <section id="sheet" class="card" hidden>
+    <div class="row" style="justify-content:space-between">
+      <h2 id="sheetTitle"></h2>
+      <button class="primary" id="download">Download Excel</button>
+    </div>
+    <p class="muted" id="dlMsg">Tap any cell to scan or rescan it.</p>
+    <div class="scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>PC</th>
+            <th>Desktop</th>
+            <th>Monitor</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+    <button id="remove">Remove this room</button>
+  </section>
+</main>
+
+<script src="https://fastly.jsdelivr.net/npm/zxing-wasm@3.1.9/dist/iife/index.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+<script>
+(function(){
+  "use strict";
+
+  const $ = s => document.querySelector(s);
+  const $$ = s => Array.from(document.querySelectorAll(s));
+
+  const storeKey = "hpAssetScannerV1";
+  let rooms = JSON.parse(localStorage.getItem(storeKey) || "[]");
+  let currentRoom = null;
+  let stepIndex = 0;         // 0 = desktop, 1 = monitor
+  let history = [];
+  let liveStream = null;
+  let liveLoop = null;
+
+  // ---------- Room / data helpers ----------
+  function saveRooms(){
+    localStorage.setItem(storeKey, JSON.stringify(rooms));
+    $("#saveState").textContent = "Saved " + new Date().toLocaleTimeString();
+  }
+
+  function pcList(room){
+    const list = [];
+    const f = parseInt(room.first,10), l = parseInt(room.last,10);
+    for(let i=f;i<=l;i++){
+      list.push(String(i).padStart(2,"0"));
+    }
+    return list;
+  }
+
+  function pcName(room, idx){
+    const n = pcList(room)[idx];
+    return `${room.loc}-${room.room}-${n}`;
+  }
+
+  function currentPC(room){ return room.pcs[room.idx]; }
+
+  function renderSetupPreview(){
+    const loc = ($("#loc").value || "HP").toUpperCase();
+    const room = ($("#room").value || "HW3").toUpperCase();
+    const first = ($("#first").value || "00").padStart(2,"0");
+    $("#preview").textContent = `Computers will be named like ${loc}-${room}-${first}.`;
+  }
+
+  function renderSaved(){
+    const wrap = $("#savedList");
+    wrap.innerHTML = "";
+    if(!rooms.length){ $("#saved").hidden = true; return; }
+    $("#saved").hidden = false;
+    rooms.forEach((r,ri)=>{
+      const b = document.createElement("button");
+      b.className = "btn";
+      b.textContent = `${r.loc}-${r.room} (${r.pcs.length} PCs)`;
+      b.onclick = ()=> openRoom(ri);
+      wrap.appendChild(b);
+    });
+  }
+
+  // ---------- UI transitions ----------
+  function showSetup(){
+    $("#setup").hidden = false;
+    $("#scan").hidden = true;
+    $("#sheet").hidden = true;
+    renderSaved();
+  }
+
+  function openRoom(ri){
+    currentRoom = rooms[ri];
+    currentRoom.idx = currentRoom.idx || 0;
+    $("#setup").hidden = true;
+    $("#scan").hidden = false;
+    $("#sheet").hidden = false;
+    stepIndex = 0;
+    renderRoom();
+  }
+
+  function renderRoom(){
+    if(!currentRoom) return;
+    const pcs = currentRoom.pcs;
+    const idx = currentRoom.idx;
+    const pc = pcs[idx];
+    $("#pcName").textContent = `${currentRoom.loc}-${currentRoom.room}-${pc.name}`;
+    $("#progress").textContent = `${idx+1} / ${pcs.length}`;
+
+    // steps
+    const stepsEl = $("#steps");
+    stepsEl.innerHTML = "";
+    ["Desktop","Monitor"].forEach((label,si)=>{
+      const val = si===0 ? pc.desktop : pc.monitor;
+      const d = document.createElement("div");
+      d.className = "step" + (val ? " done" : "") + (stepIndex===si ? " now" : "");
+      d.innerHTML = `<b>${label}</b><span>${val || "—"}</span>`;
+      stepsEl.appendChild(d);
+    });
+
+    $("#prompt").textContent = stepIndex===0
+      ? "Scan Desktop serial"
+      : "Scan Monitor serial";
+
+    $("#hint").textContent = stepIndex===0
+      ? "Take photo of the PC barcode (top label)."
+      : "Take photo of the Monitor QR or Serial No. text.";
+
+    $("#undo").disabled = history.length === 0;
+    $("#sheetTitle").textContent = `${currentRoom.loc}-${currentRoom.room}`;
+    renderSheet();
+  }
+
+  function renderSheet(){
+    const tb = $("#tbody");
+    tb.innerHTML = "";
+    currentRoom.pcs.forEach((pc,i)=>{
+      const tr = document.createElement("tr");
+      if(i === currentRoom.idx) tr.className = "cur";
+      tr.innerHTML = `
+        <td>${currentRoom.loc}-${currentRoom.room}-${pc.name}</td>
+        <td><button data-i="${i}" data-f="desktop">${pc.desktop || "—"}</button></td>
+        <td><button data-i="${i}" data-f="monitor">${pc.monitor || "—"}</button></td>
+      `;
+      tb.appendChild(tr);
+    });
+
+    tb.querySelectorAll("button").forEach(b=>{
+      b.onclick = ()=>{
+        currentRoom.idx = +b.dataset.i;
+        stepIndex = b.dataset.f === "desktop" ? 0 : 1;
+        renderRoom();
+      };
+    });
+  }
+
+  function advanceStep(){
+    if(stepIndex === 0){
+      stepIndex = 1;
+      renderRoom();
+    } else {
+      // both done → next pc
+      stepIndex = 0;
+      if(currentRoom.idx < currentRoom.pcs.length - 1){
+        currentRoom.idx++;
+      }
+      saveRooms();
+      renderRoom();
+    }
+  }
+
+  // ---------- Decoding with ZXing-WASM ----------
+  async function decodeFile(file){
+    const buf = await file.arrayBuffer();
+    const results = await ZXingWASM.readBarcodesFromImage(
+      new Uint8Array(buf),
+      {
+        tryHarder:true,
+        tryRotate:true,
+        tryInvert:true,
+        tryDownscale:true,
+        formats:["Code128","Code39","QRCode"],
+        maxNumberOfSymbols:3
+      }
+    );
+    return results.map(r=>r.text).filter(Boolean);
+  }
+
+  async function decodeVideoFrame(video){
+    const c = document.createElement("canvas");
+    c.width = video.videoWidth;
+    c.height = video.videoHeight;
+    const ctx = c.getContext("2d");
+    ctx.drawImage(video,0,0,c.width,c.height);
+    const img = ctx.getImageData(0,0,c.width,c.height);
+    const results = await ZXingWASM.readBarcodesFromPixels(
+      img.data, c.width, c.height,
+      {
+        tryHarder:true,
+        tryRotate:true,
+        tryInvert:true,
+        tryDownscale:true,
+        formats:["Code128","Code39","QRCode"],
+        maxNumberOfSymbols:3
+      }
+    );
+    return results.map(r=>r.text).filter(Boolean);
+  }
+
+  function extractSerial(raw){
+    const up = String(raw||"").trim().toUpperCase();
+    if(/^[A-Z0-9]{10}$/.test(up)) return up;
+    const m = up.match(/SERIAL\s*(?:NO\.?|NUMBER)?\s*[:.\-]?\s*([A-Z0-9]{10})/);
+    if(m) return m[1];
+    const t = up.split(/[^A-Z0-9]+/).find(x=>/^[A-Z0-9]{10}$/.test(x));
+    return t || null;
+  }
+
+  // ---------- Message ----------
+  function msg(text, warn){
+    const el = $("#msg");
+    el.hidden = false;
+    el.className = warn ? "warn" : "";
+    el.textContent = text;
+  }
+  function clearMsg(){ $("#msg").hidden = true; }
+
+  // ---------- Save serial ----------
+  function saveSerial(serial){
+    if(!serial) return;
+    const pc = currentPC(currentRoom);
+    const field = stepIndex === 0 ? "desktop" : "monitor";
+    history.push({
+      idx: currentRoom.idx,
+      field,
+      old: pc[field]
+    });
+    pc[field] = serial;
+    saveRooms();
+    msg(`✓ ${field === "desktop" ? "Desktop" : "Monitor"} saved: ${serial}`);
+    advanceStep();
+  }
+
+  function skipItem(){
+    const field = stepIndex === 0 ? "desktop" : "monitor";
+    msg(`Skipped ${field}.`);
+    advanceStep();
+  }
+
+  function undoLast(){
+    const h = history.pop();
+    if(!h) return;
+    currentRoom.idx = h.idx;
+    currentRoom.pcs[h.idx][h.field] = h.old;
+    stepIndex = h.field === "desktop" ? 0 : 1;
+    saveRooms();
+    renderRoom();
+    msg("Undone.");
+  }
+
+  // ---------- Photo capture ----------
+  $("#photoBtn input").addEventListener("change", async e=>{
+    const file = e.target.files && e.target.files[0];
+    if(!file) return;
+    clearMsg();
+    msg("Decoding photo with ZXing-WASM…");
+    try {
+      const texts = await decodeFile(file);
+      if(!texts.length){ msg("No code found in photo. Try closer/brighter.", true); return; }
+      const serial = extractSerial(texts[0]);
+      if(!serial){ msg("Raw: " + texts[0] + " (not 10-char serial).", true); return; }
+      saveSerial(serial);
+    } catch(err){
+      msg("Decode error: " + err.message, true);
+    } finally {
+      e.target.value = "";
+    }
+  });
+
+  // ---------- Live mode ----------
+  async function startLive(){
+    clearMsg();
+    msg("Starting live camera…");
+    try {
+      liveStream = await navigator.mediaDevices.getUserMedia({
+        video:{ facingMode:{ ideal:"environment" } },
+        audio:false
+      });
+    } catch(err){
+      msg("Camera error: " + err.message, true);
+      return;
+    }
+
+    const v = $("#video");
+    v.hidden = false;
+    v.srcObject = liveStream;
+    await v.play();
+    $("#live").hidden = true;
+    $("#stopLive").hidden = false;
+
+    let last = "", lastAt = 0;
+
+    const tick = async ()=>{
+      if(!liveStream) return;
+      if(v.readyState === v.HAVE_ENOUGH_DATA){
+        try {
+          const texts = await decodeVideoFrame(v);
+          if(texts.length){
+            const serial = extractSerial(texts[0]);
+            const now = Date.now();
+            if(serial && (serial !== last || now - lastAt > 1500)){
+              last = serial;
+              lastAt = now;
+              saveSerial(serial);
+            }
+          }
+        } catch(_){}
+      }
+      liveLoop = requestAnimationFrame(tick);
+    };
+    tick();
+  }
+
+  function stopLive(){
+    if(liveLoop) cancelAnimationFrame(liveLoop), liveLoop = null;
+    if(liveStream){ liveStream.getTracks().forEach(t=>t.stop()); liveStream = null; }
+    const v = $("#video");
+    v.srcObject = null;
+    v.hidden = true;
+    $("#live").hidden = false;
+    $("#stopLive").hidden = true;
+  }
+
+  // ---------- Excel export ----------
+  $("#download").addEventListener("click", ()=>{
+    const rows = [["PC","Desktop Serial","Monitor Serial"]];
+    currentRoom.pcs.forEach(pc=>{
+      rows.push([
+        `${currentRoom.loc}-${currentRoom.room}-${pc.name}`,
+        pc.desktop || "",
+        pc.monitor || ""
+      ]);
+    });
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Assets");
+    XLSX.writeFile(wb, `assets-${currentRoom.loc}-${currentRoom.room}.xlsx`);
+    msg("Excel downloaded.");
+  });
+
+  // ---------- Setup / Start ----------
+  $("#loc").addEventListener("input", renderSetupPreview);
+  $("#room").addEventListener("input", renderSetupPreview);
+  $("#first").addEventListener("input", renderSetupPreview);
+
+  $("#start").addEventListener("click", ()=>{
+    const loc = ($("#loc").value || "HP").toUpperCase();
+    const room = ($("#room").value || "HW3").toUpperCase();
+    const first = parseInt($("#first").value || "0",10);
+    const last = parseInt($("#last").value || "0",10);
+    if(isNaN(first) || isNaN(last) || last < first){
+      alert("Please check first/last computer range."); return;
+    }
+
+    const pcs = [];
+    for(let i=first;i<=last;i++){
+      pcs.push({ name:String(i).padStart(2,"0"), desktop:"", monitor:"" });
+    }
+    const r = { loc, room, pcs, idx:0 };
+    rooms.push(r);
+    saveRooms();
+    openRoom(rooms.length-1);
+  });
+
+  $("#back").addEventListener("click", ()=>{
+    stopLive();
+    currentRoom = null;
+    showSetup();
+  });
+
+  $("#prev").addEventListener("click", ()=>{
+    if(!currentRoom) return;
+    if(currentRoom.idx > 0){ currentRoom.idx--; stepIndex=0; renderRoom(); }
+  });
+  $("#next").addEventListener("click", ()=>{
+    if(!currentRoom) return;
+    if(currentRoom.idx < currentRoom.pcs.length-1){ currentRoom.idx++; stepIndex=0; renderRoom(); }
+  });
+
+  $("#skip").addEventListener("click", skipItem);
+  $("#undo").addEventListener("click", undoLast);
+
+  $("#manual").addEventListener("submit", e=>{
+    e.preventDefault();
+    const raw = $("#code").value.trim().toUpperCase();
+    const serial = extractSerial(raw);
+    if(!serial){ msg("Not a 10-char serial: " + raw, true); return; }
+    $("#code").value = "";
+    saveSerial(serial);
+  });
+
+  $("#live").addEventListener("click", startLive);
+  $("#stopLive").addEventListener("click", stopLive);
+
+  $("#remove").addEventListener("click", ()=>{
+    if(!currentRoom) return;
+    if(!confirm("Remove this room?")) return;
+    rooms = rooms.filter(r=>r !== currentRoom);
+    saveRooms();
+    currentRoom = null;
+    showSetup();
+  });
+
+  // ---------- Init ----------
+  renderSetupPreview();
+  showSetup();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,788 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>HP PC / Monitor Serial Scanner</title>
+
+  <!-- ZXing WASM for 1D barcode / QR live scanning -->
+  <script src="https://unpkg.com/barcode-detector@3.1.1/dist/barcode-detector.umd.js"></script>
+  <script src="https://unpkg.com/jsqr@1.4.0/dist/jsQR.min.js"></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <!-- Tesseract.js for OCR photo mode -->
+  <script src="https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 16px; max-width: 900px; background-color: #f9f9f9; color: #333; }
+    h1 { font-size: 22px; margin-bottom: 8px; }
+    button, select { font-size: 16px; padding: 12px 16px; margin: 4px 4px 4px 0; cursor: pointer; border-radius: 6px; border: 1px solid #ccc; background: #fff; font-weight: 500; }
+    #startBtn { background: #007bff; color: white; border: none; }
+    #stopBtn { background: #dc3545; color: white; border: none; }
+    #nextRowBtn { background: #fff3cd; border: 1px solid #d39e00; font-weight: 600; color: #856404; }
+    #acceptRawBtn { background: #ff9800; color: white; border: none; font-weight: 600; }
+    #captureBtn { background-color: #28a745; color: white; border: none; display: none; }
+    #ocrBtn { background-color: #6f42c1; color: white; border: none; font-weight: 600; padding: 14px 20px; font-size: 17px; }
+    #downloadBtn { background-color: #17a2b8; color: white; border: none; }
+    #clearBtn { background-color: #6c757d; color: white; border: none; }
+    #torchBtn { background: #444; color: #fff; border: none; }
+    #zoomBox { background: #444; color: #fff; border: none; padding: 8px 12px; border-radius: 6px; display: inline-block; font-size: 14px; }
+    #zoomRange { vertical-align: middle; }
+
+    #reader {
+      width: 100%;
+      max-width: 640px;
+      min-height: 300px;
+      background: #000;
+      margin-top: 12px;
+      border-radius: 8px;
+      overflow: hidden;
+      position: relative;
+    }
+    #reader video {
+      width: 100% !important;
+      height: 100% !important;
+      object-fit: cover !important;
+      display: block !important;
+    }
+
+    table { width: 100%; border-collapse: collapse; margin-top: 16px; background: white; }
+    th, td { border: 1px solid #ddd; padding: 10px; text-align: left; word-break: break-all; }
+    th { background: #f1f1f1; font-weight: 600; }
+    #status { font-weight: 600; margin-top: 12px; min-height: 22px; font-size: 15px; }
+    #lastRaw { font-family: monospace; background: #f4f4f4; padding: 6px; margin-top: 6px; min-height: 20px; display: inline-block; border-radius: 4px; border: 1px solid #e0e0e0; }
+    #modeIndicator { font-size: 18px; font-weight: 700; margin-top: 8px; padding: 8px 12px; border-radius: 6px; display: inline-block; }
+    .mode-pc { background: #d9edf7; color: #31708f; border: 1px solid #bce8f1; }
+    .mode-monitor { background: #dff0d8; color: #3c763d; border: 1px solid #d6e9c6; }
+    .toolbar { margin-top: 16px; }
+    .scanModeBox { margin-top: 10px; padding: 8px 10px; border: 1px solid #ccc; border-radius: 6px; display: inline-block; background: white; }
+    .scanModeBox label { margin-right: 12px; font-weight: 600; cursor: pointer; }
+    #fileInput, #ocrFileInput { display: none; }
+  </style>
+</head>
+<body>
+
+  <h1>HP PC / Monitor Serial Scanner</h1>
+
+  <div class="scanModeBox">
+    <label><input type="radio" name="scanMode" value="live" checked /> Live Mode</label>
+    <label><input type="radio" name="scanMode" value="capture" /> Capture Mode (One Shot)</label>
+  </div>
+
+  <div id="cameraControls">
+    <label for="cameraSelect" style="font-weight:600;">Camera Lens:</label>
+    <select id="cameraSelect"></select>
+  </div>
+
+  <div>
+    <button id="startBtn">Start Camera (PC Barcode)</button>
+    <button id="captureBtn">Capture &amp; Scan</button>
+    <button id="ocrBtn">📷 OCR Photo (Monitor Serial)</button>
+    <button id="stopBtn">Stop Camera</button>
+    <button id="torchBtn">Torch</button>
+    <label id="zoomBox">Zoom <input id="zoomRange" type="range" min="1" max="5" step="0.5" value="1"></label>
+    <button id="nextRowBtn" type="button">Next Row (Skip)</button>
+    <button id="acceptRawBtn" type="button">Accept Raw (Override)</button>
+  </div>
+
+  <div id="modeIndicator" class="mode-pc">Next: PC Serial (Barcode)</div>
+  <p id="status">Tap Start Camera to scan PC barcode, or use OCR Photo for Monitor Serial.</p>
+  <div>Last raw decode: <span id="lastRaw">—</span></div>
+
+  <div id="reader"></div>
+  <input id="fileInput" type="file" accept="image/*" capture="environment" />
+  <input id="ocrFileInput" type="file" accept="image/*" capture="environment" />
+
+  <div class="toolbar">
+    <button id="downloadBtn">Download CSV</button>
+    <button id="clearBtn">Clear Table</button>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Computer Serial Number</th>
+        <th>Monitor Serial Number</th>
+      </tr>
+    </thead>
+    <tbody id="tbody"></tbody>
+  </table>
+
+  <script>
+    const SERIAL_EXACT_REGEX = /^[A-Z0-9]{10}$/;
+    const PRODUCT_EXACT_REGEX = /^[A-Z0-9]{6,8}(#.*)?$/;
+
+    function extractSerial(rawText) {
+      const upper = String(rawText || "").trim().toUpperCase();
+      if (!upper) return null;
+      if (SERIAL_EXACT_REGEX.test(upper)) return upper;
+      const labeledMatch = upper.match(/\b(?:S|SN|SER|SERIAL)\s*(?:NO\.?|NUMBER)?\s*[:.\-]?\s*([A-Z0-9]{10})\b/);
+      if (labeledMatch && labeledMatch[1]) return labeledMatch[1];
+      const tokens = upper.split(/[^A-Z0-9]+/).filter(Boolean);
+      return tokens.find(t => SERIAL_EXACT_REGEX.test(t)) || null;
+    }
+
+    function isProductNumber(rawText) {
+      const upper = String(rawText || "").trim().toUpperCase();
+      if (PRODUCT_EXACT_REGEX.test(upper)) return true;
+      return /\b(?:P|PN|PROD|PRODUCT)\s*[:=\s-]*[A-Z0-9]{6,8}\b/.test(upper);
+    }
+
+    let fileScanner = null;
+    let scanning = false;
+    let scanMode = "live";
+    let currentMode = "computer";
+    let lastNormalized = "";
+    let lastTime = 0;
+    let pendingRow = null;
+    let selectedCameraId = null;
+    let audioContext = null;
+    let videoTrack = null;
+    let stream = null;
+    let scanLoopId = null;
+    let detector = null;
+
+    function initAudio() {
+      try {
+        if (!audioContext) {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (Ctx) audioContext = new Ctx();
+        }
+        if (audioContext && audioContext.state === "suspended") audioContext.resume();
+        if (audioContext) {
+          const buffer = audioContext.createBuffer(1, 1, 22050);
+          const source = audioContext.createBufferSource();
+          source.buffer = buffer;
+          source.connect(audioContext.destination);
+          source.start(0);
+        }
+      } catch (e) {}
+    }
+
+    function playBeep(frequency, duration) {
+      try {
+        initAudio();
+        if (!audioContext) return;
+        const osc = audioContext.createOscillator();
+        const gain = audioContext.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(frequency, audioContext.currentTime);
+        gain.gain.setValueAtTime(0.4, audioContext.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioContext.destination);
+        osc.start(audioContext.currentTime);
+        osc.stop(audioContext.currentTime + duration);
+      } catch (e) {}
+    }
+
+    function beepSuccess() {
+      playBeep(1000, 0.12);
+      setTimeout(() => playBeep(1200, 0.12), 150);
+    }
+
+    function beepError() {
+      playBeep(350, 0.35);
+    }
+
+    const statusEl = document.getElementById("status");
+    const lastRawEl = document.getElementById("lastRaw");
+    const modeEl = document.getElementById("modeIndicator");
+    const tbody = document.getElementById("tbody");
+    const startBtn = document.getElementById("startBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const captureBtn = document.getElementById("captureBtn");
+    const nextRowBtn = document.getElementById("nextRowBtn");
+    const acceptRawBtn = document.getElementById("acceptRawBtn");
+    const cameraControls = document.getElementById("cameraControls");
+    const fileInput = document.getElementById("fileInput");
+    const ocrFileInput = document.getElementById("ocrFileInput");
+    const cameraSelect = document.getElementById("cameraSelect");
+    const downloadBtn = document.getElementById("downloadBtn");
+    const clearBtn = document.getElementById("clearBtn");
+    const torchBtn = document.getElementById("torchBtn");
+    const zoomRange = document.getElementById("zoomRange");
+    const readerDiv = document.getElementById("reader");
+    const ocrBtn = document.getElementById("ocrBtn");
+
+    async function listCameras() {
+      try {
+        const devices = await Html5Qrcode.getCameras();
+        cameraSelect.innerHTML = "";
+        if (!devices || devices.length === 0) {
+          cameraSelect.innerHTML = "<option value=''>No camera found</option>";
+          selectedCameraId = null;
+          return;
+        }
+        devices.forEach((d, i) => {
+          const opt = document.createElement("option");
+          opt.value = d.id;
+          opt.textContent = d.label || ("Camera " + (i + 1));
+          cameraSelect.appendChild(opt);
+        });
+        const bestRear = devices.find(d =>
+          /back|rear|environment/i.test(d.label || "") &&
+          !/ultra|virtual|depth|tele/i.test(d.label || "")
+        );
+        const anyRear = devices.find(d => /back|rear|environment/i.test(d.label || ""));
+        const initial = bestRear ? bestRear.id : (anyRear ? anyRear.id : devices[0].id);
+        selectedCameraId = selectedCameraId && devices.some(d => d.id === selectedCameraId)
+          ? selectedCameraId
+          : initial;
+        cameraSelect.value = selectedCameraId;
+      } catch (e) {
+        cameraSelect.innerHTML = "<option value=''>Camera list unavailable</option>";
+      }
+    }
+
+    cameraSelect.addEventListener("change", async function () {
+      selectedCameraId = this.value || null;
+      if (scanning && scanMode === "live") {
+        statusEl.textContent = "Switching camera...";
+        await startLiveScanner();
+      }
+    });
+
+    function updateModeIndicator() {
+      if (currentMode === "computer") {
+        modeEl.textContent = "Next: PC Serial (Barcode)";
+        modeEl.className = "mode-pc";
+      } else {
+        modeEl.textContent = "Next: Monitor Serial (QR or OCR Photo)";
+        modeEl.className = "mode-monitor";
+      }
+    }
+
+    async function updateScanModeUI() {
+      const isCapture = scanMode === "capture";
+      captureBtn.style.display = isCapture ? "inline-block" : "none";
+      startBtn.style.display = isCapture ? "none" : "inline-block";
+      stopBtn.style.display = isCapture ? "none" : "inline-block";
+      cameraControls.style.display = isCapture ? "none" : "block";
+      if (isCapture && scanning) {
+        await stopScanning(true);
+        statusEl.textContent = "Capture Mode active. Tap Capture & Scan.";
+      } else if (!isCapture && !scanning) {
+        statusEl.textContent = "Live Mode selected. Tap Start Camera.";
+      }
+    }
+
+    document.querySelectorAll('input[name="scanMode"]').forEach(el => {
+      el.addEventListener("change", async function () {
+        scanMode = this.value;
+        await updateScanModeUI();
+      });
+    });
+
+    async function destroyScannerInstance(inst) {
+      if (!inst) return;
+      try { if (inst.isScanning) await inst.stop(); } catch (e) {}
+      try { await inst.clear(); } catch (e) {}
+    }
+
+    // ===== Canvas preprocessing for small / inverted QR codes =====
+    const rawCanvas = document.createElement("canvas");
+    const rawCtx = rawCanvas.getContext("2d", { willReadFrequently: true });
+
+    function drawZoomedCenter(video, zoomFactor = 0.55, upscale = 2) {
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (!vw || !vh) return null;
+
+      const minDim = Math.min(vw, vh);
+      const cropSize = Math.floor(minDim * zoomFactor);
+      const sx = Math.floor((vw - cropSize) / 2);
+      const sy = Math.floor((vh - cropSize) / 2);
+
+      const outSize = Math.min(cropSize * upscale, 1000);
+      rawCanvas.width = outSize;
+      rawCanvas.height = outSize;
+
+      rawCtx.imageSmoothingEnabled = true;
+      rawCtx.imageSmoothingQuality = "high";
+      rawCtx.drawImage(video, sx, sy, cropSize, cropSize, 0, 0, outSize, outSize);
+      return rawCanvas;
+    }
+
+    function binarizeCanvas(canvas, invert = false) {
+      const ctx = canvas.getContext("2d");
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = img.data;
+
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      }
+      const avg = sum / (d.length / 4);
+      const threshold = invert ? avg * 0.92 : avg * 1.08;
+
+      for (let i = 0; i < d.length; i += 4) {
+        const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const bw = invert
+          ? (gray > threshold ? 0 : 255)
+          : (gray > threshold ? 255 : 0);
+        d[i] = d[i + 1] = d[i + 2] = bw;
+      }
+      ctx.putImageData(img, 0, 0);
+    }
+
+    function tryJsQR(canvas) {
+      if (typeof jsQR === "undefined") return null;
+      const ctx = canvas.getContext("2d");
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+
+      let code = jsQR(img.data, img.width, img.height, {
+        inversionAttempts: "attemptBoth"
+      });
+      if (code && code.data) return code.data;
+
+      const temp = document.createElement("canvas");
+      temp.width = canvas.width;
+      temp.height = canvas.height;
+      const tctx = temp.getContext("2d");
+      tctx.drawImage(canvas, 0, 0);
+      binarizeCanvas(temp, true);
+
+      const img2 = tctx.getImageData(0, 0, temp.width, temp.height);
+      code = jsQR(img2.data, img2.width, img2.height, {
+        inversionAttempts: "dontInvert"
+      });
+      return code && code.data ? code.data : null;
+    }
+
+    async function scanLoop(video) {
+      if (!scanning) return;
+
+      if (video.readyState === video.HAVE_ENOUGH_DATA) {
+        const zoomCanvas = drawZoomedCenter(video, 0.55, 2);
+
+        if (zoomCanvas && detector) {
+          try {
+            const codes = await detector.detect(zoomCanvas);
+            if (codes && codes.length > 0 && codes[0].rawValue) {
+              lastRawEl.textContent = codes[0].rawValue;
+              handleScan(codes[0].rawValue);
+              scanLoopId = requestAnimationFrame(() => scanLoop(video));
+              return;
+            }
+          } catch (e) {}
+        }
+
+        if (zoomCanvas) {
+          const qrText = tryJsQR(zoomCanvas);
+          if (qrText) {
+            lastRawEl.textContent = qrText;
+            handleScan(qrText);
+            scanLoopId = requestAnimationFrame(() => scanLoop(video));
+            return;
+          }
+        }
+      }
+
+      scanLoopId = requestAnimationFrame(() => scanLoop(video));
+    }
+
+    async function startLiveScanner() {
+      initAudio();
+      await stopLiveCamera();
+
+      readerDiv.innerHTML = "<video id='liveVideo' playsinline autoplay muted style='width:100%;height:100%;object-fit:cover;display:block;'></video>";
+      const video = document.getElementById("liveVideo");
+
+      const constraints = selectedCameraId
+        ? { video: { deviceId: { exact: selectedCameraId } }, audio: false }
+        : { video: { facingMode: { ideal: "environment" } }, audio: false };
+
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+      } catch (err) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        } catch (retryErr) {
+          scanning = false;
+          statusEl.textContent = "Camera error: " + retryErr;
+          return;
+        }
+      }
+
+      video.srcObject = stream;
+      await video.play().catch(() => {});
+      videoTrack = stream.getVideoTracks()[0] || null;
+      scanning = true;
+
+      try {
+        detector = new BarcodeDetector({
+          formats: ["code_128", "code_39", "code_93", "ean_13", "upc_a", "qr_code"]
+        });
+      } catch (e) {
+        detector = null;
+        statusEl.textContent = "BarcodeDetector not available. Falling back to html5-qrcode.";
+        return startHtml5Fallback();
+      }
+
+      statusEl.textContent = "Camera running. Hold barcode or QR inside frame.";
+      scanLoop(video);
+    }
+
+    async function startHtml5Fallback() {
+      const scanner = new Html5Qrcode("reader");
+      const config = { fps: 15, disableFlip: false };
+      try {
+        await scanner.start(
+          selectedCameraId ? { deviceId: { exact: selectedCameraId } } : { facingMode: "environment" },
+          config,
+          (text) => {
+            lastRawEl.textContent = text;
+            handleScan(text);
+          },
+          () => {}
+        );
+        scanning = true;
+        statusEl.textContent = "Camera running (html5-qrcode fallback).";
+      } catch (err) {
+        scanning = false;
+        statusEl.textContent = "Camera error: " + err;
+      }
+    }
+
+    async function stopLiveCamera() {
+      scanning = false;
+      if (scanLoopId) {
+        cancelAnimationFrame(scanLoopId);
+        scanLoopId = null;
+      }
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+      videoTrack = null;
+      readerDiv.innerHTML = "";
+    }
+
+    async function stopScanning(silent = false) {
+      await stopLiveCamera();
+      if (!silent) statusEl.textContent = "Camera stopped.";
+    }
+
+    torchBtn.addEventListener("click", async () => {
+      if (!videoTrack) return;
+      try {
+        const caps = videoTrack.getCapabilities ? videoTrack.getCapabilities() : {};
+        if (!caps.torch) {
+          statusEl.textContent = "Torch not supported on this camera.";
+          return;
+        }
+        const current = videoTrack.getSettings().torch || false;
+        await videoTrack.applyConstraints({ advanced: [{ torch: !current }] });
+        statusEl.textContent = "Torch " + (!current ? "ON" : "OFF");
+      } catch (e) {
+        statusEl.textContent = "Torch error: " + e;
+      }
+    });
+
+    zoomRange.addEventListener("input", async () => {
+      if (!videoTrack) return;
+      const zoom = parseFloat(zoomRange.value);
+      try {
+        const caps = videoTrack.getCapabilities ? videoTrack.getCapabilities() : {};
+        if (!caps.zoom) {
+          statusEl.textContent = "Zoom not supported on this camera.";
+          return;
+        }
+        await videoTrack.applyConstraints({ advanced: [{ zoom: zoom }] });
+      } catch (e) {}
+    });
+
+    captureBtn.addEventListener("click", () => {
+      initAudio();
+      fileInput.value = "";
+      fileInput.click();
+    });
+
+    fileInput.addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      await stopLiveCamera();
+      await destroyScannerInstance(fileScanner);
+      fileScanner = new Html5Qrcode("reader");
+      try {
+        const result = await fileScanner.scanFile(file, true);
+        lastRawEl.textContent = result;
+        handleScan(result, true);
+      } catch (err) {
+        beepError();
+        statusEl.textContent = "✗ No barcode/QR detected in the photo. Try again.";
+      } finally {
+        await destroyScannerInstance(fileScanner);
+        fileScanner = null;
+      }
+    });
+
+    // ===== OCR with strong preprocessing for HP Monitor label =====
+    function loadImageFile(file) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        const url = URL.createObjectURL(file);
+        img.onload = () => {
+          URL.revokeObjectURL(url);
+          resolve(img);
+        };
+        img.onerror = reject;
+        img.src = url;
+      });
+    }
+
+    async function preprocessForOCR(file) {
+      const img = await loadImageFile(file);
+      const iw = img.naturalWidth || img.width;
+      const ih = img.naturalHeight || img.height;
+
+      // Focus crop on center-right lower region where "Serial No.:" sits
+      const cropW = Math.floor(iw * 0.85);
+      const cropH = Math.floor(ih * 0.55);
+      const sx = Math.floor((iw - cropW) / 2);
+      const sy = Math.floor((ih - cropH) / 2);
+
+      const outW = Math.min(Math.floor(cropW * 1.6), 1600);
+      const outH = Math.floor(outW * (cropH / cropW));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, sx, sy, cropW, cropH, 0, 0, outW, outH);
+
+      // Grayscale + adaptive threshold -> black text on white background
+      const imgData = ctx.getImageData(0, 0, outW, outH);
+      const d = imgData.data;
+
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      }
+      const avg = sum / (d.length / 4);
+
+      // White/light-grey text on dark matte background -> invert to black text on white
+      const threshold = avg * 0.95;
+      for (let i = 0; i < d.length; i += 4) {
+        const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const bw = gray > threshold ? 0 : 255;
+        d[i] = d[i + 1] = d[i + 2] = bw;
+      }
+      ctx.putImageData(imgData, 0, 0);
+      return canvas;
+    }
+
+    ocrBtn.addEventListener("click", () => {
+      initAudio();
+      ocrFileInput.value = "";
+      ocrFileInput.click();
+    });
+
+    ocrFileInput.addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+
+      statusEl.textContent = "Preprocessing image for OCR...";
+      try {
+        const processedCanvas = await preprocessForOCR(file);
+        const dataUrl = processedCanvas.toDataURL("image/png");
+
+        statusEl.textContent = "Running OCR... Please wait (first time downloads language data).";
+        const result = await Tesseract.recognize(dataUrl, "eng", {
+          logger: m => {
+            if (m.status === "recognizing text") {
+              statusEl.textContent = "OCR progress: " + Math.round(m.progress * 100) + "%";
+            }
+          }
+        });
+
+        const text = (result.data.text || "").replace(/\s+/g, " ").trim();
+        console.log("OCR text:", text);
+
+        const match = text.toUpperCase().match(/SERIAL\s*(?:NO\.?|NUMBER)?\s*[:.\-]?\s*([A-Z0-9]{10})/);
+        if (match && match[1]) {
+          lastRawEl.textContent = match[1];
+          handleScan(match[1], true);
+        } else {
+          // Fallback: find any 10-character alphanumeric starting with common HP prefixes
+          const tokens = text.toUpperCase().split(/[^A-Z0-9]+/).filter(t => t.length === 10);
+          const hpToken = tokens.find(t => /^(1H|4CE|5CD|8CC)/.test(t)) || tokens[0];
+          if (hpToken) {
+            lastRawEl.textContent = hpToken;
+            handleScan(hpToken, true);
+          } else {
+            beepError();
+            statusEl.textContent = "OCR could not find a 10-character serial. Try a closer, sharper photo.";
+          }
+        }
+      } catch (err) {
+        beepError();
+        statusEl.textContent = "OCR error: " + err;
+      }
+    });
+
+    function skipToNextRow() {
+      initAudio();
+      if (pendingRow && pendingRow.parentNode) {
+        const hasAnyValue =
+          pendingRow.children[0].textContent.trim() !== "" ||
+          pendingRow.children[1].textContent.trim() !== "";
+        if (hasAnyValue && pendingRow.dataset.complete !== "1") {
+          pendingRow.dataset.complete = "1";
+          pendingRow = createRow();
+        }
+      } else {
+        pendingRow = createRow();
+      }
+      lastNormalized = "";
+      lastTime = 0;
+      currentMode = "computer";
+      updateModeIndicator();
+      statusEl.textContent = "Skipped to next row. Ready for PC Serial.";
+    }
+
+    acceptRawBtn.addEventListener("click", () => {
+      initAudio();
+      const raw = String(lastRawEl.textContent || "").trim().toUpperCase();
+      if (!raw || raw === "—") {
+        beepError();
+        statusEl.textContent = "No raw value available to accept yet.";
+        return;
+      }
+      if (currentMode === "computer") {
+        setSlot(0, raw);
+        beepSuccess();
+        statusEl.textContent = "Accepted RAW as PC Serial: " + raw + " → Scan Monitor QR.";
+        currentMode = "monitor";
+        updateModeIndicator();
+      } else {
+        setSlot(1, raw);
+        beepSuccess();
+        statusEl.textContent = "Accepted RAW as Monitor Serial: " + raw + " → Scan next PC Serial.";
+        currentMode = "computer";
+        updateModeIndicator();
+      }
+    });
+
+    function handleScan(rawText, allowOneShot = false) {
+      if (!scanning && !allowOneShot) return;
+      const normalized = String(rawText || "").trim().toUpperCase();
+      const now = Date.now();
+      if (!allowOneShot && normalized === lastNormalized && now - lastTime < 1500) return;
+      lastNormalized = normalized;
+      lastTime = now;
+
+      if (isProductNumber(normalized) && !SERIAL_EXACT_REGEX.test(normalized)) {
+        beepError();
+        statusEl.textContent = currentMode === "computer"
+          ? "✗ Product No. (" + normalized + "). Scan Serial No. barcode, or tap Accept Raw."
+          : "✗ Product No. (" + normalized + "). Scan Monitor QR code, or tap Accept Raw.";
+        return;
+      }
+
+      const serial = extractSerial(normalized);
+      if (!serial) {
+        beepError();
+        statusEl.textContent = "✗ Could not find 10-character serial in: " + normalized + " (tap Accept Raw to force)";
+        return;
+      }
+
+      if (currentMode === "computer") {
+        setSlot(0, serial);
+        beepSuccess();
+        statusEl.textContent = "✓ PC Serial accepted: " + serial + " → Scan Monitor QR or use OCR Photo.";
+        currentMode = "monitor";
+        updateModeIndicator();
+      } else {
+        setSlot(1, serial);
+        beepSuccess();
+        statusEl.textContent = "✓ Monitor Serial accepted: " + serial + " → Scan next PC Serial.";
+        currentMode = "computer";
+        updateModeIndicator();
+      }
+    }
+
+    function createRow() {
+      const tr = document.createElement("tr");
+      tr.innerHTML = "<td></td><td></td>";
+      tbody.appendChild(tr);
+      return tr;
+    }
+
+    function setSlot(slotIndex, text) {
+      let tr = pendingRow;
+      if (!tr || !tr.parentNode || tr.dataset.complete === "1" || tr.children[slotIndex].textContent.trim() !== "") {
+        tr = createRow();
+      }
+      tr.children[slotIndex].textContent = text;
+      const computer = tr.children[0].textContent.trim();
+      const monitor = tr.children[1].textContent.trim();
+      if (computer && monitor) {
+        tr.dataset.complete = "1";
+        pendingRow = createRow();
+      } else {
+        pendingRow = tr;
+      }
+    }
+
+    function escapeCSV(value) {
+      const s = String(value);
+      return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    }
+
+    function downloadCSV() {
+      initAudio();
+      const lines = [["Computer Serial Number", "Monitor Serial Number"]];
+      tbody.querySelectorAll("tr").forEach(tr => {
+        const c = tr.children[0].textContent.trim();
+        const m = tr.children[1].textContent.trim();
+        if (c || m) lines.push([c, m]);
+      });
+      const csv = lines.map(r => r.map(escapeCSV).join(",")).join("\r\n");
+      const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "serials-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".csv";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      statusEl.textContent = "CSV downloaded.";
+    }
+
+    function clearTable() {
+      initAudio();
+      tbody.innerHTML = "";
+      pendingRow = createRow();
+      lastNormalized = "";
+      lastTime = 0;
+      currentMode = "computer";
+      updateModeIndicator();
+      statusEl.textContent = "Table cleared.";
+    }
+
+    startBtn.addEventListener("click", () => {
+      currentMode = "computer";
+      updateModeIndicator();
+      startLiveScanner();
+    });
+
+    stopBtn.addEventListener("click", () => {
+      initAudio();
+      stopScanning(false);
+    });
+
+    nextRowBtn.addEventListener("click", skipToNextRow);
+    downloadBtn.addEventListener("click", downloadCSV);
+    clearBtn.addEventListener("click", clearTable);
+
+    pendingRow = createRow();
+    updateModeIndicator();
+    updateScanModeUI();
+    listCameras();
+  </script>
+</body>
+</html>
