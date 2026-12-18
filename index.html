@@ -5,13 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover" />
   <title>HP PC / Monitor Serial Scanner</title>
 
-  <!-- ZXing WASM BarcodeDetector polyfill -->
   <script src="https://unpkg.com/barcode-detector@3.1.1/dist/barcode-detector.umd.js"></script>
-  <!-- jsQR fallback for inverted white-on-dark QR codes -->
   <script src="https://unpkg.com/jsqr@1.4.0/dist/jsQR.min.js"></script>
-  <!-- html5-qrcode used for still-photo capture fallback -->
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-  <!-- Tesseract.js OCR for reading printed Serial No text -->
   <script src="https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 
   <style>
@@ -519,7 +515,64 @@
       }
     });
 
-    // ===== OCR via Tesseract.js =====
+    // ===== OCR with strong preprocessing =====
+    function loadImageFile(file) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        const url = URL.createObjectURL(file);
+        img.onload = () => {
+          URL.revokeObjectURL(url);
+          resolve(img);
+        };
+        img.onerror = reject;
+        img.src = url;
+      });
+    }
+
+    async function preprocessForOCR(file) {
+      const img = await loadImageFile(file);
+      const iw = img.naturalWidth || img.width;
+      const ih = img.naturalHeight || img.height;
+
+      // Crop center 80% width, 50% height where "Serial No.:" sits
+      const cropW = Math.floor(iw * 0.85);
+      const cropH = Math.floor(ih * 0.55);
+      const sx = Math.floor((iw - cropW) / 2);
+      const sy = Math.floor((ih - cropH) / 2);
+
+      const outW = Math.min(Math.floor(cropW * 1.5), 1600);
+      const outH = Math.floor(outW * (cropH / cropW));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, sx, sy, cropW, cropH, 0, 0, outW, outH);
+
+      // Grayscale + adaptive threshold -> black text on white background
+      const imgData = ctx.getImageData(0, 0, outW, outH);
+      const d = imgData.data;
+
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      }
+      const avg = sum / (d.length / 4);
+
+      // HP monitor labels are white/light-grey text on dark background.
+      // We invert: bright text -> black (0), dark background -> white (255).
+      const threshold = avg * 0.95;
+      for (let i = 0; i < d.length; i += 4) {
+        const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const bw = gray > threshold ? 0 : 255;
+        d[i] = d[i + 1] = d[i + 2] = bw;
+      }
+      ctx.putImageData(imgData, 0, 0);
+      return canvas;
+    }
+
     ocrBtn.addEventListener("click", () => {
       initAudio();
       ocrFileInput.value = "";
@@ -530,9 +583,13 @@
       const file = e.target.files && e.target.files[0];
       if (!file) return;
 
-      statusEl.textContent = "Running OCR on the photo... Please wait (first time downloads language data).";
+      statusEl.textContent = "Preprocessing image for OCR...";
       try {
-        const result = await Tesseract.recognize(file, "eng", {
+        const processedCanvas = await preprocessForOCR(file);
+        const dataUrl = processedCanvas.toDataURL("image/png");
+
+        statusEl.textContent = "Running OCR... Please wait (first time downloads language data).";
+        const result = await Tesseract.recognize(dataUrl, "eng", {
           logger: m => {
             if (m.status === "recognizing text") {
               statusEl.textContent = "OCR progress: " + Math.round(m.progress * 100) + "%";
