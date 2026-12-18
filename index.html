@@ -9,8 +9,10 @@
   <script src="https://unpkg.com/barcode-detector@3.1.1/dist/barcode-detector.umd.js"></script>
   <!-- jsQR fallback for inverted white-on-dark QR codes -->
   <script src="https://unpkg.com/jsqr@1.4.0/dist/jsQR.min.js"></script>
-  <!-- html5-qrcode used only for still-photo capture fallback -->
+  <!-- html5-qrcode used for still-photo capture fallback -->
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <!-- Tesseract.js OCR for reading printed Serial No text -->
+  <script src="https://unpkg.com/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 16px; max-width: 900px; background-color: #f9f9f9; color: #333; }
@@ -21,6 +23,7 @@
     #nextRowBtn { background: #fff3cd; border: 1px solid #d39e00; font-weight: 600; color: #856404; }
     #acceptRawBtn { background: #ff9800; color: white; border: none; font-weight: 600; }
     #captureBtn { background-color: #28a745; color: white; border: none; display: none; }
+    #ocrBtn { background-color: #6f42c1; color: white; border: none; font-weight: 600; }
     #downloadBtn { background-color: #17a2b8; color: white; border: none; }
     #clearBtn { background-color: #6c757d; color: white; border: none; }
     #torchBtn { background: #444; color: #fff; border: none; }
@@ -55,7 +58,7 @@
     .toolbar { margin-top: 16px; }
     .scanModeBox { margin-top: 10px; padding: 8px 10px; border: 1px solid #ccc; border-radius: 6px; display: inline-block; background: white; }
     .scanModeBox label { margin-right: 12px; font-weight: 600; cursor: pointer; }
-    #fileInput { display: none; }
+    #fileInput, #ocrFileInput { display: none; }
   </style>
 </head>
 <body>
@@ -75,6 +78,7 @@
   <div>
     <button id="startBtn">Start Camera</button>
     <button id="captureBtn">Capture &amp; Scan</button>
+    <button id="ocrBtn">OCR Photo (Read Text)</button>
     <button id="stopBtn">Stop Camera</button>
     <button id="torchBtn">Torch</button>
     <label id="zoomBox">Zoom <input id="zoomRange" type="range" min="1" max="5" step="0.5" value="1"></label>
@@ -88,6 +92,7 @@
 
   <div id="reader"></div>
   <input id="fileInput" type="file" accept="image/*" capture="environment" />
+  <input id="ocrFileInput" type="file" accept="image/*" capture="environment" />
 
   <div class="toolbar">
     <button id="downloadBtn">Download CSV</button>
@@ -192,12 +197,14 @@
     const acceptRawBtn = document.getElementById("acceptRawBtn");
     const cameraControls = document.getElementById("cameraControls");
     const fileInput = document.getElementById("fileInput");
+    const ocrFileInput = document.getElementById("ocrFileInput");
     const cameraSelect = document.getElementById("cameraSelect");
     const downloadBtn = document.getElementById("downloadBtn");
     const clearBtn = document.getElementById("clearBtn");
     const torchBtn = document.getElementById("torchBtn");
     const zoomRange = document.getElementById("zoomRange");
     const readerDiv = document.getElementById("reader");
+    const ocrBtn = document.getElementById("ocrBtn");
 
     async function listCameras() {
       try {
@@ -509,6 +516,50 @@
       } finally {
         await destroyScannerInstance(fileScanner);
         fileScanner = null;
+      }
+    });
+
+    // ===== OCR via Tesseract.js =====
+    ocrBtn.addEventListener("click", () => {
+      initAudio();
+      ocrFileInput.value = "";
+      ocrFileInput.click();
+    });
+
+    ocrFileInput.addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+
+      statusEl.textContent = "Running OCR on the photo... Please wait (first time downloads language data).";
+      try {
+        const result = await Tesseract.recognize(file, "eng", {
+          logger: m => {
+            if (m.status === "recognizing text") {
+              statusEl.textContent = "OCR progress: " + Math.round(m.progress * 100) + "%";
+            }
+          }
+        });
+
+        const text = (result.data.text || "").replace(/\s+/g, " ").trim();
+        console.log("OCR text:", text);
+
+        const match = text.toUpperCase().match(/SERIAL\s*(?:NO\.?|NUMBER)?\s*[:.\-]?\s*([A-Z0-9]{10})/);
+        if (match && match[1]) {
+          lastRawEl.textContent = match[1];
+          handleScan(match[1], true);
+        } else {
+          const tokens = text.toUpperCase().split(/[^A-Z0-9]+/).filter(t => t.length === 10);
+          if (tokens.length > 0) {
+            lastRawEl.textContent = tokens[0];
+            handleScan(tokens[0], true);
+          } else {
+            beepError();
+            statusEl.textContent = "OCR could not find a 10-character serial. Try a closer, sharper photo.";
+          }
+        }
+      } catch (err) {
+        beepError();
+        statusEl.textContent = "OCR error: " + err;
       }
     });
 
