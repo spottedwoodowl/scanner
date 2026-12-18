@@ -108,7 +108,7 @@
 
     <video id="video" playsinline muted hidden></video>
 
-    <button id="live" class="primary big">📹 Start Live Camera</button>
+    <button id="live" class="primary big">📹 Start Live Camera (Rear)</button>
     <button id="stopLive" class="big" hidden>⏹ Stop Live Camera</button>
 
     <form id="manual" class="row">
@@ -140,16 +140,14 @@
   </section>
 </main>
 
-<!-- Official ZXing-WASM bundle (same family as your working Lab asset scanner) -->
 <script src="https://fastly.jsdelivr.net/npm/zxing-wasm@3.1.9/dist/iife/index.js"></script>
-<!-- SheetJS for Excel export -->
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 
 <script>
 (function(){
   "use strict";
   const $ = s => document.querySelector(s);
-  const storeKey = "hpAssetScannerV4";
+  const storeKey = "hpAssetScannerV5";
   let rooms = JSON.parse(localStorage.getItem(storeKey) || "[]");
   let currentRoom = null;
   let stepIndex = 0;   // 0 = desktop, 1 = monitor
@@ -157,7 +155,6 @@
   let liveStream = null, liveLoop = null, liveBusy = false, liveActive = false;
   let lastSerial = "", lastSerialAt = 0;
 
-  // ---------- helpers ----------
   function saveRooms(){
     localStorage.setItem(storeKey, JSON.stringify(rooms));
     $("#saveState").textContent = "Saved " + new Date().toLocaleTimeString();
@@ -309,7 +306,7 @@
     msg("Undone.");
   }
 
-  // ===== ZXing-WASM options (full-frame, both 1D and QR) =====
+  // ZXing-WASM decode options (full-frame, both 1D and QR)
   const ZX_OPTS = {
     tryHarder: true,
     tryRotate: true,
@@ -328,26 +325,59 @@
     }
   }
 
-  // ===== Live mode: back camera, continuous, full-frame =====
+  // Rear camera selection
+  async function pickRearCameraId(){
+    try {
+      const tmp = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      tmp.getTracks().forEach(t=>t.stop());
+
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter(d => d.kind === "videoinput");
+      if(!cams.length) return null;
+
+      const rear =
+        cams.find(c => /back|rear|environment/i.test(c.label || "")) ||
+        cams.find(c => /dual wide|wide camera/i.test(c.label || "")) ||
+        cams[cams.length - 1]; // last is usually rear on iOS
+
+      return rear ? rear.deviceId : null;
+    } catch(e){
+      return null;
+    }
+  }
+
   async function startLive(){
     clearMsg();
     msg("Starting rear camera…");
+
+    const rearId = await pickRearCameraId();
+
     try {
-      // Force rear camera; fallback to default if exact fails
-      try {
+      if(rearId){
         liveStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { exact: "environment" } },
+          video: { deviceId: { exact: rearId } },
           audio: false
         });
-      } catch(e1){
-        liveStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "environment" },
-          audio: false
-        });
+      } else {
+        try {
+          liveStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { exact: "environment" } },
+            audio: false
+          });
+        } catch(e1){
+          liveStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: "environment" },
+            audio: false
+          });
+        }
       }
     } catch(err){
-      msg("Camera error: " + (err.message || err), true);
-      return;
+      try {
+        liveStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      } catch(e2){
+        msg("Camera error: " + (e2.message || e2), true);
+        return;
+      }
     }
 
     const v = $("#video");
@@ -378,7 +408,6 @@
               lastSerial = serial;
               lastSerialAt = now;
               saveSerial(serial);
-              // loop stays alive; continues scanning next target automatically
             }
           }
         } catch(_){}
