@@ -147,10 +147,10 @@
 (function(){
   "use strict";
   const $ = s => document.querySelector(s);
-  const storeKey = "hpAssetScannerV5";
+  const storeKey = "hpAssetScannerV6";
   let rooms = JSON.parse(localStorage.getItem(storeKey) || "[]");
   let currentRoom = null;
-  let stepIndex = 0;   // 0 = desktop, 1 = monitor
+  let stepIndex = 0;
   let history = [];
   let liveStream = null, liveLoop = null, liveBusy = false, liveActive = false;
   let lastSerial = "", lastSerialAt = 0;
@@ -306,7 +306,6 @@
     msg("Undone.");
   }
 
-  // ZXing-WASM decode options (full-frame, both 1D and QR)
   const ZX_OPTS = {
     tryHarder: true,
     tryRotate: true,
@@ -316,58 +315,49 @@
     maxNumberOfSymbols: 3
   };
 
-  async function decodePixels(imgData, w, h){
-    try {
-      const res = await ZXingWASM.readBarcodesFromPixels(imgData, w, h, ZX_OPTS);
-      return res.map(r=>r.text).filter(Boolean);
-    } catch(e){
-      return [];
-    }
-  }
-
-  // Rear camera selection
   async function pickRearCameraId(){
     try {
       const tmp = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       tmp.getTracks().forEach(t=>t.stop());
-
       const devices = await navigator.mediaDevices.enumerateDevices();
       const cams = devices.filter(d => d.kind === "videoinput");
       if(!cams.length) return null;
-
       const rear =
         cams.find(c => /back|rear|environment/i.test(c.label || "")) ||
         cams.find(c => /dual wide|wide camera/i.test(c.label || "")) ||
-        cams[cams.length - 1]; // last is usually rear on iOS
-
+        cams[cams.length - 1];
       return rear ? rear.deviceId : null;
-    } catch(e){
-      return null;
-    }
+    } catch(e){ return null; }
   }
 
   async function startLive(){
     clearMsg();
     msg("Starting rear camera…");
-
     const rearId = await pickRearCameraId();
 
     try {
       if(rearId){
         liveStream = await navigator.mediaDevices.getUserMedia({
-          video: { deviceId: { exact: rearId } },
+          video: {
+            deviceId: { exact: rearId },
+            width:  { ideal: 1920 },
+            height: { ideal: 1080 }
+          },
           audio: false
         });
       } else {
         try {
           liveStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { exact: "environment" } },
+            video: {
+              facingMode: { exact: "environment" },
+              width:  { ideal: 1920 },
+              height: { ideal: 1080 }
+            },
             audio: false
           });
         } catch(e1){
           liveStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: "environment" },
-            audio: false
+            video: true, audio: false
           });
         }
       }
@@ -389,6 +379,7 @@
     liveActive = true;
     liveBusy = false;
 
+    // Working Lab asset scanner style: capture canvas → JPEG blob → readBarcodesFromImage
     const tick = async ()=>{
       if(!liveActive) return;
       if(!liveBusy && v.readyState === v.HAVE_ENOUGH_DATA && v.videoWidth){
@@ -399,15 +390,20 @@
           c.height = v.videoHeight;
           const ctx = c.getContext("2d", { willReadFrequently:true });
           ctx.drawImage(v, 0, 0, c.width, c.height);
-          const imgData = ctx.getImageData(0, 0, c.width, c.height);
-          const texts = await decodePixels(imgData.data, c.width, c.height);
-          if(texts.length){
-            const serial = extractSerial(texts[0]);
-            const now = Date.now();
-            if(serial && (serial !== lastSerial || now - lastSerialAt > 1500)){
-              lastSerial = serial;
-              lastSerialAt = now;
-              saveSerial(serial);
+
+          const blob = await new Promise(res=> c.toBlob(res, "image/jpeg", 0.85));
+          if(blob){
+            const buf = new Uint8Array(await blob.arrayBuffer());
+            const res = await ZXingWASM.readBarcodesFromImage(buf, ZX_OPTS);
+            const texts = res.map(r=>r.text).filter(Boolean);
+            if(texts.length){
+              const serial = extractSerial(texts[0]);
+              const now = Date.now();
+              if(serial && (serial !== lastSerial || now - lastSerialAt > 1500)){
+                lastSerial = serial;
+                lastSerialAt = now;
+                saveSerial(serial);
+              }
             }
           }
         } catch(_){}
@@ -430,7 +426,6 @@
     liveBusy = false;
   }
 
-  // Excel export
   $("#download").addEventListener("click", ()=>{
     const rows = [["PC","Desktop Serial","Monitor Serial"]];
     currentRoom.pcs.forEach(pc=>{
@@ -443,7 +438,6 @@
     msg("Excel downloaded.");
   });
 
-  // Setup / nav
   $("#loc").addEventListener("input", renderSetupPreview);
   $("#room").addEventListener("input", renderSetupPreview);
   $("#first").addEventListener("input", renderSetupPreview);
