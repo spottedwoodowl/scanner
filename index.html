@@ -4,7 +4,12 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover" />
   <title>HP PC / Monitor Serial Scanner</title>
+
+  <!-- Option 1: BarcodeDetector Polyfill (ZXing WASM) for reliable 1D + QR on iOS -->
+  <script src="https://unpkg.com/barcode-detector@3.1.1/dist/barcode-detector.umd.js"></script>
+  <!-- Fallback / capture-mode decoder -->
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 16px; max-width: 900px; background-color: #f9f9f9; color: #333; }
     h1 { font-size: 22px; margin-bottom: 8px; }
@@ -12,6 +17,7 @@
     #startBtn { background: #007bff; color: white; border: none; }
     #stopBtn { background: #dc3545; color: white; border: none; }
     #nextRowBtn { background: #fff3cd; border: 1px solid #d39e00; font-weight: 600; color: #856404; }
+    #acceptRawBtn { background: #ff9800; color: white; border: none; font-weight: 600; }
     #captureBtn { background-color: #28a745; color: white; border: none; display: none; }
     #downloadBtn { background-color: #17a2b8; color: white; border: none; }
     #clearBtn { background-color: #6c757d; color: white; border: none; }
@@ -70,6 +76,7 @@
     <button id="torchBtn">Torch</button>
     <label id="zoomBox">Zoom <input id="zoomRange" type="range" min="1" max="5" step="0.5" value="1" style="vertical-align:middle;"></label>
     <button id="nextRowBtn" type="button">Next Row (Skip)</button>
+    <button id="acceptRawBtn" type="button">Accept Raw (Override)</button>
   </div>
 
   <div id="modeIndicator" class="mode-pc">Next: PC Serial (Barcode)</div>
@@ -114,17 +121,19 @@
       return /\b(?:P|PN|PROD|PRODUCT)[:=\s-]*[A-Z0-9]{6,8}\b/.test(upper);
     }
 
-    let scanner = null;
     let fileScanner = null;
     let scanning = false;
     let scanMode = "live";
-    let currentMode = "computer";
+    let currentMode = "computer"; // computer -> monitor
     let lastNormalized = "";
     let lastTime = 0;
     let pendingRow = null;
     let selectedCameraId = null;
     let audioContext = null;
     let videoTrack = null;
+    let stream = null;
+    let scanLoopId = null;
+    let detector = null;
 
     function initAudio() {
       try {
@@ -177,6 +186,7 @@
     const stopBtn = document.getElementById("stopBtn");
     const captureBtn = document.getElementById("captureBtn");
     const nextRowBtn = document.getElementById("nextRowBtn");
+    const acceptRawBtn = document.getElementById("acceptRawBtn");
     const cameraControls = document.getElementById("cameraControls");
     const fileInput = document.getElementById("fileInput");
     const cameraSelect = document.getElementById("cameraSelect");
@@ -184,6 +194,7 @@
     const clearBtn = document.getElementById("clearBtn");
     const torchBtn = document.getElementById("torchBtn");
     const zoomRange = document.getElementById("zoomRange");
+    const readerDiv = document.getElementById("reader");
 
     async function listCameras() {
       try {
@@ -262,60 +273,101 @@
 
     async function startLiveScanner() {
       initAudio();
+      await stopLiveCamera();
 
-      await destroyScannerInstance(scanner);
-      await destroyScannerInstance(fileScanner);
-      fileScanner = null;
+      readerDiv.innerHTML = "<video id='liveVideo' playsinline autoplay muted style='width:100%;height:100%;object-fit:cover;display:block;'></video>";
+      const video = document.getElementById("liveVideo");
 
-      scanner = new Html5Qrcode("reader");
-      scanning = true;
-
-      // NO qrbox: full-frame scan so 1D barcode and QR both work
-      const config = {
-        fps: 15,
-        disableFlip: false
-      };
-
-      const onSuccess = (text) => {
-        lastRawEl.textContent = text;
-        handleScan(text);
-      };
-
-      const tryCamera = async (cameraArg) => {
-        await scanner.start(cameraArg, config, onSuccess, () => {});
-
-        const video = document.querySelector("#reader video");
-        if (video) {
-          video.setAttribute("playsinline", "true");
-          video.setAttribute("webkit-playsinline", "true");
-          video.setAttribute("autoplay", "true");
-          video.setAttribute("muted", "true");
-          video.style.width = "100%";
-          video.style.height = "100%";
-          video.style.objectFit = "cover";
-          if (video.srcObject) {
-            const tracks = video.srcObject.getVideoTracks();
-            videoTrack = tracks[0] || null;
-          }
-        }
-      };
+      const constraints = selectedCameraId
+        ? { video: { deviceId: { exact: selectedCameraId } }, audio: false }
+        : { video: { facingMode: { ideal: "environment" } }, audio: false };
 
       try {
-        const cameraArg = selectedCameraId
-          ? { deviceId: { exact: selectedCameraId } }
-          : { facingMode: "environment" };
-
-        await tryCamera(cameraArg);
-        statusEl.textContent = "Camera running. Hold code clearly in frame.";
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
       } catch (err) {
         try {
-          await tryCamera({ facingMode: "environment" });
-          statusEl.textContent = "Camera running (default rear lens). Point at code.";
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
         } catch (retryErr) {
           scanning = false;
           statusEl.textContent = "Camera error: " + retryErr;
+          return;
         }
       }
+
+      video.srcObject = stream;
+      await video.play().catch(() => {});
+      videoTrack = stream.getVideoTracks()[0] || null;
+      scanning = true;
+
+      // Initialize BarcodeDetector (Polyfill or native)
+      try {
+        detector = new BarcodeDetector({
+          formats: ["code_128", "code_39", "code_93", "ean_13", "upc_a", "qr_code"]
+        });
+      } catch (e) {
+        detector = null;
+        statusEl.textContent = "BarcodeDetector not available. Falling back to html5-qrcode.";
+        return startHtml5Fallback();
+      }
+
+      statusEl.textContent = "Camera running. Hold barcode or QR inside frame.";
+      scanLoop(video);
+    }
+
+    function scanLoop(video) {
+      if (!scanning || !detector) return;
+      if (video.readyState === video.HAVE_ENOUGH_DATA) {
+        detector.detect(video).then(codes => {
+          if (codes && codes.length > 0) {
+            const raw = codes[0].rawValue || "";
+            if (raw) {
+              lastRawEl.textContent = raw;
+              handleScan(raw);
+            }
+          }
+        }).catch(() => {});
+      }
+      scanLoopId = requestAnimationFrame(() => scanLoop(video));
+    }
+
+    async function startHtml5Fallback() {
+      const scanner = new Html5Qrcode("reader");
+      const config = { fps: 15, disableFlip: false };
+      try {
+        await scanner.start(
+          selectedCameraId ? { deviceId: { exact: selectedCameraId } } : { facingMode: "environment" },
+          config,
+          (text) => {
+            lastRawEl.textContent = text;
+            handleScan(text);
+          },
+          () => {}
+        );
+        scanning = true;
+        statusEl.textContent = "Camera running (html5-qrcode fallback).";
+      } catch (err) {
+        scanning = false;
+        statusEl.textContent = "Camera error: " + err;
+      }
+    }
+
+    async function stopLiveCamera() {
+      scanning = false;
+      if (scanLoopId) {
+        cancelAnimationFrame(scanLoopId);
+        scanLoopId = null;
+      }
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+      videoTrack = null;
+      readerDiv.innerHTML = "";
+    }
+
+    async function stopScanning(silent = false) {
+      await stopLiveCamera();
+      if (!silent) statusEl.textContent = "Camera stopped.";
     }
 
     torchBtn.addEventListener("click", async () => {
@@ -347,14 +399,6 @@
       } catch (e) {}
     });
 
-    async function stopScanning(silent = false) {
-      scanning = false;
-      await destroyScannerInstance(scanner);
-      scanner = null;
-      videoTrack = null;
-      if (!silent) statusEl.textContent = "Camera stopped.";
-    }
-
     captureBtn.addEventListener("click", () => {
       initAudio();
       fileInput.value = "";
@@ -364,8 +408,7 @@
     fileInput.addEventListener("change", async (e) => {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
-      await destroyScannerInstance(scanner);
-      scanner = null;
+      await stopLiveCamera();
       await destroyScannerInstance(fileScanner);
       fileScanner = new Html5Qrcode("reader");
       try {
@@ -401,6 +444,30 @@
       statusEl.textContent = "Skipped to next row. Ready for PC Serial.";
     }
 
+    // Accept raw decoded value even if validation fails
+    acceptRawBtn.addEventListener("click", () => {
+      initAudio();
+      const raw = String(lastRawEl.textContent || "").trim().toUpperCase();
+      if (!raw || raw === "—") {
+        beepError();
+        statusEl.textContent = "No raw value available to accept yet.";
+        return;
+      }
+      if (currentMode === "computer") {
+        setSlot(0, raw);
+        beepSuccess();
+        statusEl.textContent = "Accepted RAW as PC Serial: " + raw + " → Scan Monitor QR.";
+        currentMode = "monitor";
+        updateModeIndicator();
+      } else {
+        setSlot(1, raw);
+        beepSuccess();
+        statusEl.textContent = "Accepted RAW as Monitor Serial: " + raw + " → Scan next PC Serial.";
+        currentMode = "computer";
+        updateModeIndicator();
+      }
+    });
+
     function handleScan(rawText, allowOneShot = false) {
       if (!scanning && !allowOneShot) return;
       const normalized = String(rawText || "").trim().toUpperCase();
@@ -412,15 +479,15 @@
       if (isProductNumber(normalized) && !SERIAL_EXACT_REGEX.test(normalized)) {
         beepError();
         statusEl.textContent = currentMode === "computer"
-          ? "✗ Product No. (" + normalized + "). Scan Serial No. barcode."
-          : "✗ Product No. (" + normalized + "). Scan Monitor QR code.";
+          ? "✗ Product No. (" + normalized + "). Scan Serial No. barcode, or tap Accept Raw."
+          : "✗ Product No. (" + normalized + "). Scan Monitor QR code, or tap Accept Raw.";
         return;
       }
 
       const serial = extractSerial(normalized);
       if (!serial) {
         beepError();
-        statusEl.textContent = "✗ Could not find 10-character serial in: " + normalized;
+        statusEl.textContent = "✗ Could not find 10-character serial in: " + normalized + " (tap Accept Raw to force)";
         return;
       }
 
