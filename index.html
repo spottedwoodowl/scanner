@@ -36,8 +36,7 @@
     .primary { background:var(--accent); border-color:var(--accent); color:var(--onaccent); }
     .big { font-size:18px; padding:16px; display:block; }
     button:disabled { opacity:.45; cursor:default; }
-    :focus-visible,label.btn:focus-within { outline:3px solid var(--accent); outline-offset:2px; }
-    .sr { position:absolute; width:1px; height:1px; opacity:0; }
+    :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
     .pcname { font:600 30px var(--mono); overflow-wrap:anywhere; }
     .steps { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
     .step { text-align:left; display:flex; flex-direction:column; gap:2px; min-height:62px; }
@@ -109,13 +108,8 @@
 
     <video id="video" playsinline muted hidden></video>
 
-    <label class="btn primary big" id="photoBtn">
-      Take photo of the code
-      <input class="sr" type="file" id="photo" accept="image/*" capture="environment">
-    </label>
-
-    <button id="live" class="big">Use live camera</button>
-    <button id="stopLive" class="big" hidden>Stop live camera</button>
+    <button id="live" class="primary big">📹 Start Live Camera</button>
+    <button id="stopLive" class="big" hidden>⏹ Stop Live Camera</button>
 
     <form id="manual" class="row">
       <input type="text" id="code" class="grow" placeholder="Or type serial" autocomplete="off" autocapitalize="characters">
@@ -146,7 +140,7 @@
   </section>
 </main>
 
-<!-- Official ZXing-WASM bundle (same family as your working file) -->
+<!-- Official ZXing-WASM bundle (same family as your working Lab asset scanner) -->
 <script src="https://fastly.jsdelivr.net/npm/zxing-wasm@3.1.9/dist/iife/index.js"></script>
 <!-- SheetJS for Excel export -->
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
@@ -155,7 +149,7 @@
 (function(){
   "use strict";
   const $ = s => document.querySelector(s);
-  const storeKey = "hpAssetScannerV3";
+  const storeKey = "hpAssetScannerV4";
   let rooms = JSON.parse(localStorage.getItem(storeKey) || "[]");
   let currentRoom = null;
   let stepIndex = 0;   // 0 = desktop, 1 = monitor
@@ -229,8 +223,8 @@
 
     $("#prompt").textContent = stepIndex===0 ? "Scan Desktop serial" : "Scan Monitor serial";
     $("#hint").textContent = stepIndex===0
-      ? "Take photo of the PC barcode (top label), or use live camera."
-      : "Take photo of the Monitor QR or Serial No. text, or use live camera.";
+      ? "Point rear camera at the PC barcode (top label)."
+      : "Point rear camera at the Monitor QR or Serial No. text.";
     $("#undo").disabled = history.length === 0;
     $("#sheetTitle").textContent = `${currentRoom.loc}-${currentRoom.room}`;
     renderSheet();
@@ -315,7 +309,7 @@
     msg("Undone.");
   }
 
-  // ===== ZXing-WASM decode options — same as your working Lab asset scanner =====
+  // ===== ZXing-WASM options (full-frame, both 1D and QR) =====
   const ZX_OPTS = {
     tryHarder: true,
     tryRotate: true,
@@ -334,34 +328,23 @@
     }
   }
 
-  // ===== Photo mode using readBarcodesFromImage (same as your working code) =====
-  $("#photo").addEventListener("change", async e=>{
-    const file = e.target.files && e.target.files[0];
-    if(!file) return;
-    clearMsg();
-    msg("Decoding photo with ZXing-WASM…");
-    try {
-      const buf = new Uint8Array(await file.arrayBuffer());
-      const res = await ZXingWASM.readBarcodesFromImage(buf, ZX_OPTS);
-      const texts = res.map(r=>r.text).filter(Boolean);
-      if(!texts.length){ msg("No code found in photo. Try closer/brighter.", true); return; }
-      const serial = extractSerial(texts[0]);
-      if(!serial){ msg("Raw: " + texts[0] + " (not a 10-char serial).", true); return; }
-      saveSerial(serial);
-    } catch(err){
-      msg("Decode error: " + (err.message || err), true);
-    } finally {
-      e.target.value = "";
-    }
-  });
-
-  // ===== Live mode: continuous full-frame decoding, same as your working code =====
+  // ===== Live mode: back camera, continuous, full-frame =====
   async function startLive(){
     clearMsg();
-    msg("Starting live camera…");
+    msg("Starting rear camera…");
     try {
-      // Same as working Lab asset scanner: do NOT force facingMode
-      liveStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      // Force rear camera; fallback to default if exact fails
+      try {
+        liveStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { exact: "environment" } },
+          audio: false
+        });
+      } catch(e1){
+        liveStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "environment" },
+          audio: false
+        });
+      }
     } catch(err){
       msg("Camera error: " + (err.message || err), true);
       return;
@@ -395,7 +378,7 @@
               lastSerial = serial;
               lastSerialAt = now;
               saveSerial(serial);
-              // loop continues → auto scan next target (Monitor / next PC)
+              // loop stays alive; continues scanning next target automatically
             }
           }
         } catch(_){}
