@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover" />
   <title>HP PC / Monitor Serial Scanner</title>
 
-  <!-- Option 1: BarcodeDetector Polyfill (ZXing WASM) for reliable 1D + QR on iOS -->
+  <!-- ZXing WASM BarcodeDetector polyfill -->
   <script src="https://unpkg.com/barcode-detector@3.1.1/dist/barcode-detector.umd.js"></script>
-  <!-- Fallback / capture-mode decoder -->
-  <!-- ADD THIS LINE -->
+  <!-- jsQR fallback for inverted white-on-dark QR codes -->
   <script src="https://unpkg.com/jsqr@1.4.0/dist/jsQR.min.js"></script>
+  <!-- html5-qrcode used only for still-photo capture fallback -->
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 
   <style>
@@ -23,8 +23,9 @@
     #captureBtn { background-color: #28a745; color: white; border: none; display: none; }
     #downloadBtn { background-color: #17a2b8; color: white; border: none; }
     #clearBtn { background-color: #6c757d; color: white; border: none; }
-    #torchBtn, #zoomBox { background: #444; color: #fff; border: none; }
-    #zoomBox { padding: 6px 10px; }
+    #torchBtn { background: #444; color: #fff; border: none; }
+    #zoomBox { background: #444; color: #fff; border: none; padding: 8px 12px; border-radius: 6px; display: inline-block; font-size: 14px; }
+    #zoomRange { vertical-align: middle; }
 
     #reader {
       width: 100%;
@@ -76,7 +77,7 @@
     <button id="captureBtn">Capture &amp; Scan</button>
     <button id="stopBtn">Stop Camera</button>
     <button id="torchBtn">Torch</button>
-    <label id="zoomBox">Zoom <input id="zoomRange" type="range" min="1" max="5" step="0.5" value="1" style="vertical-align:middle;"></label>
+    <label id="zoomBox">Zoom <input id="zoomRange" type="range" min="1" max="5" step="0.5" value="1"></label>
     <button id="nextRowBtn" type="button">Next Row (Skip)</button>
     <button id="acceptRawBtn" type="button">Accept Raw (Override)</button>
   </div>
@@ -126,7 +127,7 @@
     let fileScanner = null;
     let scanning = false;
     let scanMode = "live";
-    let currentMode = "computer"; // computer -> monitor
+    let currentMode = "computer";
     let lastNormalized = "";
     let lastTime = 0;
     let pendingRow = null;
@@ -273,6 +274,108 @@
       try { await inst.clear(); } catch (e) {}
     }
 
+    // ===== Canvas preprocessing for small / inverted QR codes =====
+    const rawCanvas = document.createElement("canvas");
+    const rawCtx = rawCanvas.getContext("2d", { willReadFrequently: true });
+
+    function drawZoomedCenter(video, zoomFactor = 0.55, upscale = 2) {
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (!vw || !vh) return null;
+
+      const minDim = Math.min(vw, vh);
+      const cropSize = Math.floor(minDim * zoomFactor);
+      const sx = Math.floor((vw - cropSize) / 2);
+      const sy = Math.floor((vh - cropSize) / 2);
+
+      const outSize = Math.min(cropSize * upscale, 1000);
+      rawCanvas.width = outSize;
+      rawCanvas.height = outSize;
+
+      rawCtx.imageSmoothingEnabled = true;
+      rawCtx.imageSmoothingQuality = "high";
+      rawCtx.drawImage(video, sx, sy, cropSize, cropSize, 0, 0, outSize, outSize);
+      return rawCanvas;
+    }
+
+    function binarizeCanvas(canvas, invert = false) {
+      const ctx = canvas.getContext("2d");
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = img.data;
+
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      }
+      const avg = sum / (d.length / 4);
+      const threshold = invert ? avg * 0.92 : avg * 1.08;
+
+      for (let i = 0; i < d.length; i += 4) {
+        const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const bw = invert
+          ? (gray > threshold ? 0 : 255)
+          : (gray > threshold ? 255 : 0);
+        d[i] = d[i + 1] = d[i + 2] = bw;
+      }
+      ctx.putImageData(img, 0, 0);
+    }
+
+    function tryJsQR(canvas) {
+      if (typeof jsQR === "undefined") return null;
+      const ctx = canvas.getContext("2d");
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+
+      let code = jsQR(img.data, img.width, img.height, {
+        inversionAttempts: "attemptBoth"
+      });
+      if (code && code.data) return code.data;
+
+      const temp = document.createElement("canvas");
+      temp.width = canvas.width;
+      temp.height = canvas.height;
+      const tctx = temp.getContext("2d");
+      tctx.drawImage(canvas, 0, 0);
+      binarizeCanvas(temp, true);
+
+      const img2 = tctx.getImageData(0, 0, temp.width, temp.height);
+      code = jsQR(img2.data, img2.width, img2.height, {
+        inversionAttempts: "dontInvert"
+      });
+      return code && code.data ? code.data : null;
+    }
+
+    async function scanLoop(video) {
+      if (!scanning) return;
+
+      if (video.readyState === video.HAVE_ENOUGH_DATA) {
+        const zoomCanvas = drawZoomedCenter(video, 0.55, 2);
+
+        if (zoomCanvas && detector) {
+          try {
+            const codes = await detector.detect(zoomCanvas);
+            if (codes && codes.length > 0 && codes[0].rawValue) {
+              lastRawEl.textContent = codes[0].rawValue;
+              handleScan(codes[0].rawValue);
+              scanLoopId = requestAnimationFrame(() => scanLoop(video));
+              return;
+            }
+          } catch (e) {}
+        }
+
+        if (zoomCanvas) {
+          const qrText = tryJsQR(zoomCanvas);
+          if (qrText) {
+            lastRawEl.textContent = qrText;
+            handleScan(qrText);
+            scanLoopId = requestAnimationFrame(() => scanLoop(video));
+            return;
+          }
+        }
+      }
+
+      scanLoopId = requestAnimationFrame(() => scanLoop(video));
+    }
+
     async function startLiveScanner() {
       initAudio();
       await stopLiveCamera();
@@ -301,7 +404,6 @@
       videoTrack = stream.getVideoTracks()[0] || null;
       scanning = true;
 
-      // Initialize BarcodeDetector (Polyfill or native)
       try {
         detector = new BarcodeDetector({
           formats: ["code_128", "code_39", "code_93", "ean_13", "upc_a", "qr_code"]
@@ -314,22 +416,6 @@
 
       statusEl.textContent = "Camera running. Hold barcode or QR inside frame.";
       scanLoop(video);
-    }
-
-    function scanLoop(video) {
-      if (!scanning || !detector) return;
-      if (video.readyState === video.HAVE_ENOUGH_DATA) {
-        detector.detect(video).then(codes => {
-          if (codes && codes.length > 0) {
-            const raw = codes[0].rawValue || "";
-            if (raw) {
-              lastRawEl.textContent = raw;
-              handleScan(raw);
-            }
-          }
-        }).catch(() => {});
-      }
-      scanLoopId = requestAnimationFrame(() => scanLoop(video));
     }
 
     async function startHtml5Fallback() {
@@ -446,7 +532,6 @@
       statusEl.textContent = "Skipped to next row. Ready for PC Serial.";
     }
 
-    // Accept raw decoded value even if validation fails
     acceptRawBtn.addEventListener("click", () => {
       initAudio();
       const raw = String(lastRawEl.textContent || "").trim().toUpperCase();
