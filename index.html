@@ -312,10 +312,11 @@ async function startScanner(step) {
         showStatus("ERROR: Camera API unavailable in this browser.");
         return;
     }
-    if (!window.ZXing || !window.ZXingBrowser) {
-        showStatus("ERROR: ZXing browser library failed to load.");
-        return;
-    }
+      const BrowserLib = window.ZXingBrowser || window.ZXing;
+          if (!window.ZXing || !BrowserLib || !BrowserLib.BrowserMultiFormatReader) {
+              showStatus("ERROR: ZXing browser library failed to load (check CDN/network/ad-blocker).");
+              return;
+          }
 
     const video = document.getElementById("video");
     scanning = true;
@@ -328,6 +329,8 @@ async function startScanner(step) {
     const hints = new Map();
     hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, formats);
     hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+
+    // <-- Use BrowserLib instead of ZXingBrowser
 
     reader = new ZXingBrowser.BrowserMultiFormatReader(hints);
 
