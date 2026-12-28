@@ -147,7 +147,7 @@
 (function(){
   "use strict";
   const $ = s => document.querySelector(s);
-  const storeKey = "hpAssetScannerV6";
+  const storeKey = "hpAssetScannerV7";
   let rooms = JSON.parse(localStorage.getItem(storeKey) || "[]");
   let currentRoom = null;
   let stepIndex = 0;
@@ -379,7 +379,7 @@
     liveActive = true;
     liveBusy = false;
 
-    // Working Lab asset scanner style: capture canvas → JPEG blob → readBarcodesFromImage
+    // Fast direct pixel decode (no JPEG encoding each frame)
     const tick = async ()=>{
       if(!liveActive) return;
       if(!liveBusy && v.readyState === v.HAVE_ENOUGH_DATA && v.videoWidth){
@@ -390,20 +390,18 @@
           c.height = v.videoHeight;
           const ctx = c.getContext("2d", { willReadFrequently:true });
           ctx.drawImage(v, 0, 0, c.width, c.height);
-
-          const blob = await new Promise(res=> c.toBlob(res, "image/jpeg", 0.85));
-          if(blob){
-            const buf = new Uint8Array(await blob.arrayBuffer());
-            const res = await ZXingWASM.readBarcodesFromImage(buf, ZX_OPTS);
-            const texts = res.map(r=>r.text).filter(Boolean);
-            if(texts.length){
-              const serial = extractSerial(texts[0]);
-              const now = Date.now();
-              if(serial && (serial !== lastSerial || now - lastSerialAt > 1500)){
-                lastSerial = serial;
-                lastSerialAt = now;
-                saveSerial(serial);
-              }
+          const imgData = ctx.getImageData(0, 0, c.width, c.height);
+          const res = await ZXingWASM.readBarcodesFromPixels(
+            imgData.data, c.width, c.height, ZX_OPTS
+          );
+          const texts = res.map(r=>r.text).filter(Boolean);
+          if(texts.length){
+            const serial = extractSerial(texts[0]);
+            const now = Date.now();
+            if(serial && (serial !== lastSerial || now - lastSerialAt > 1500)){
+              lastSerial = serial;
+              lastSerialAt = now;
+              saveSerial(serial);
             }
           }
         } catch(_){}
