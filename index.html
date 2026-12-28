@@ -146,13 +146,12 @@
 (function(){
   "use strict";
   const $ = s => document.querySelector(s);
-  const storeKey = "hpAssetScannerV9";
+  const storeKey = "hpAssetScannerV10";
   let rooms = JSON.parse(localStorage.getItem(storeKey) || "[]");
   let currentRoom = null;
   let stepIndex = 0;
   let history = [];
 
-  // ===== live camera state (mirrors reference) =====
   let stream = null;
   let timer = null;
   let pausedUntil = 0;
@@ -270,18 +269,29 @@
     }
   }
 
-  function extractSerial(raw){
-    const up = String(raw||"").trim().toUpperCase();
+  // ===== Serial parsing (ported logic) =====
+  function parseSerial(raw){
+    const up = String(raw || "").trim().toUpperCase();
+    if(!up) return "";
     if(/^[A-Z0-9]{10}$/.test(up)) return up;
-    const m = up.match(/SERIAL\s*(?:NO\.?|NUMBER)?\s*[:.\-]?\s*([A-Z0-9]{10})/);
-    if(m) return m[1];
-    const t = up.split(/[^A-Z0-9]+/).find(x=>/^[A-Z0-9]{10}$/.test(x));
-    return t || null;
+
+    const labeled = up.match(/(?:S\/?N|SERIAL(?:\s*NO\.?)?|SER)\s*[:.\-]?\s*([A-Z0-9]{10})\b/);
+    if(labeled) return labeled[1];
+
+    const compact = up.replace(/[^A-Z0-9]/g, "");
+    if(/^[A-Z0-9]{10}$/.test(compact)) return compact;
+
+    const tokens = up.split(/[^A-Z0-9]+/).filter(Boolean);
+    const hp = tokens.find(t => /^(4CE|1H|5CD|8CC|CZC|MXL)/.test(t) && t.length === 10);
+    if(hp) return hp;
+    const ten = tokens.find(t => t.length === 10 && /^[A-Z0-9]{10}$/.test(t));
+    if(ten) return ten;
+
+    return "";
   }
 
-  // Matches a valid serial (used by tick's `looksRight`)
   function looksRight(raw){
-    return /^[A-Z0-9]{10}$/.test(String(raw||"").trim().toUpperCase());
+    return !!parseSerial(raw);
   }
 
   function msg(text, warn){
@@ -293,7 +303,7 @@
   function clearMsg(){ $("#msg").hidden = true; }
 
   function accept(raw){
-    const serial = extractSerial(raw);
+    const serial = parseSerial(raw);
     if(!serial) return false;
     const pc = currentPC();
     const field = stepIndex === 0 ? "desktop" : "monitor";
@@ -322,7 +332,7 @@
     msg("Undone.");
   }
 
-  // ===== ZXing-WASM decode, downscaled like reference's readFrom(v,w,h,1400,0.8) =====
+  // ===== ZXing-WASM decode (downscaled like reference readFrom) =====
   const ZX_OPTS = {
     tryHarder: true,
     tryRotate: true,
@@ -333,26 +343,22 @@
   };
 
   async function readFrom(video, vw, vh, maxWidth, scale){
-    // Downscale so long edge ≤ maxWidth, then decode with ZXing-WASM
     const ratio = Math.min(1, maxWidth / Math.max(vw, vh));
     const w = Math.max(1, Math.floor(vw * ratio));
     const h = Math.max(1, Math.floor(vh * ratio));
 
     const c = document.createElement("canvas");
-    c.width = w;
-    c.height = h;
+    c.width = w; c.height = h;
     const ctx = c.getContext("2d", { willReadFrequently:true });
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(video, 0, 0, w, h);
 
-    // Optional second pass at scale (e.g. 0.8) to reduce noise / speed up
     let imgData = ctx.getImageData(0, 0, w, h);
     let res = await ZXingWASM.readBarcodesFromPixels(imgData.data, w, h, ZX_OPTS);
     let texts = res.map(r=>r.text).filter(Boolean);
     if(texts.length) return texts;
 
-    // Fallback: tighter center crop at given scale for tiny QR
     if(scale && scale > 0){
       const cw = Math.floor(w * scale);
       const ch = Math.floor(h * scale);
@@ -367,7 +373,6 @@
       texts = res.map(r=>r.text).filter(Boolean);
       if(texts.length) return texts;
 
-      // Inverted binarize for white-on-dark Monitor QR
       const d = imgData.data;
       let sum = 0;
       for(let i=0;i<d.length;i+=4) sum += 0.299*d[i]+0.587*d[i+1]+0.114*d[i+2];
@@ -385,7 +390,7 @@
     return [];
   }
 
-  // ===== tick() — ported verbatim from reference =====
+  // ===== tick() ported verbatim from reference =====
   async function tick(){
     const v = $("#video");
     if(!stream) return;
@@ -393,7 +398,6 @@
       try {
         const found = await readFrom(v, v.videoWidth, v.videoHeight, 1400, 0.8);
         const s = found.find(looksRight) || found[0];
-        // same code stays in view after saving, so act only when it changes
         if(stream && s && s !== lastRead){
           lastRead = s;
           if(accept(s))
@@ -451,7 +455,6 @@
     msg("Excel downloaded.");
   });
 
-  // Setup / nav
   $("#loc").addEventListener("input", renderSetupPreview);
   $("#room").addEventListener("input", renderSetupPreview);
   $("#first").addEventListener("input", renderSetupPreview);
@@ -477,7 +480,7 @@
   $("#manual").addEventListener("submit", e=>{
     e.preventDefault();
     const raw = $("#code").value.trim().toUpperCase();
-    const serial = extractSerial(raw);
+    const serial = parseSerial(raw);
     if(!serial){ msg("Not a 10-char serial: " + raw, true); return; }
     $("#code").value = "";
     accept(serial);
