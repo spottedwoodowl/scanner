@@ -146,17 +146,50 @@
 (function(){
   "use strict";
   const $ = s => document.querySelector(s);
-  const storeKey = "hpAssetScannerV10";
+  const storeKey = "hpAssetScannerV11";
   let rooms = JSON.parse(localStorage.getItem(storeKey) || "[]");
   let currentRoom = null;
   let stepIndex = 0;
   let history = [];
 
+  // ===== Reference: ZXing module ready (CDN provides WASM automatically) =====
+  const ready = (typeof ZXingWASM.prepareZXingModule === "function")
+    ? ZXingWASM.prepareZXingModule({
+        overrides: {},
+        fireImmediately: true
+      })
+    : Promise.resolve();
+
+  const READ = {
+    formats: ["Code128", "Code39", "QRCode", "DataMatrix"],
+    tryHarder: true,
+    maxNumberOfSymbols: 6
+  };
+
+  const canvas = document.createElement("canvas");
+
+  // ===== Reference readFrom: center crop + downscale + readBarcodes =====
+  async function readFrom(source, sw, sh, maxSide, crop) {
+    const cw = sw * crop;
+    const ch = sh * crop;
+    const s = Math.min(1, maxSide / Math.max(cw, ch));
+    canvas.width  = Math.round(cw * s);
+    canvas.height = Math.round(ch * s);
+    const g = canvas.getContext("2d", { willReadFrequently:true });
+    g.drawImage(source, (sw - cw)/2, (sh - ch)/2, cw, ch, 0, 0, canvas.width, canvas.height);
+    await ready;
+    const found = await ZXingWASM.readBarcodes(
+      g.getImageData(0, 0, canvas.width, canvas.height), READ
+    );
+    return found.map(f => parseSerial(f.text)).filter(Boolean);
+  }
+
+  // ===== live camera state =====
   let stream = null;
-  let timer = null;
+  let timer = 0;
+  let lastRead = "";
   let pausedUntil = 0;
   let finished = false;
-  let lastRead = "";
 
   function saveRooms(){
     localStorage.setItem(storeKey, JSON.stringify(rooms));
@@ -269,29 +302,29 @@
     }
   }
 
-  // ===== Serial parsing (ported logic) =====
+  // ===== Reference parseSerial / looksRight =====
   function parseSerial(raw){
     const up = String(raw || "").trim().toUpperCase();
     if(!up) return "";
     if(/^[A-Z0-9]{10}$/.test(up)) return up;
-
     const labeled = up.match(/(?:S\/?N|SERIAL(?:\s*NO\.?)?|SER)\s*[:.\-]?\s*([A-Z0-9]{10})\b/);
     if(labeled) return labeled[1];
-
     const compact = up.replace(/[^A-Z0-9]/g, "");
     if(/^[A-Z0-9]{10}$/.test(compact)) return compact;
-
     const tokens = up.split(/[^A-Z0-9]+/).filter(Boolean);
     const hp = tokens.find(t => /^(4CE|1H|5CD|8CC|CZC|MXL)/.test(t) && t.length === 10);
     if(hp) return hp;
     const ten = tokens.find(t => t.length === 10 && /^[A-Z0-9]{10}$/.test(t));
-    if(ten) return ten;
-
-    return "";
+    return ten || "";
   }
 
   function looksRight(raw){
     return !!parseSerial(raw);
+  }
+
+  function usedAt(serial){
+    if(!currentRoom) return false;
+    return currentRoom.pcs.some(pc => pc.desktop === serial || pc.monitor === serial);
   }
 
   function msg(text, warn){
@@ -332,65 +365,7 @@
     msg("Undone.");
   }
 
-  // ===== ZXing-WASM decode (downscaled like reference readFrom) =====
-  const ZX_OPTS = {
-    tryHarder: true,
-    tryRotate: true,
-    tryInvert: true,
-    tryDownscale: true,
-    formats: ["Code128", "Code39", "Code93", "EAN13", "QRCode"],
-    maxNumberOfSymbols: 5
-  };
-
-  async function readFrom(video, vw, vh, maxWidth, scale){
-    const ratio = Math.min(1, maxWidth / Math.max(vw, vh));
-    const w = Math.max(1, Math.floor(vw * ratio));
-    const h = Math.max(1, Math.floor(vh * ratio));
-
-    const c = document.createElement("canvas");
-    c.width = w; c.height = h;
-    const ctx = c.getContext("2d", { willReadFrequently:true });
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(video, 0, 0, w, h);
-
-    let imgData = ctx.getImageData(0, 0, w, h);
-    let res = await ZXingWASM.readBarcodesFromPixels(imgData.data, w, h, ZX_OPTS);
-    let texts = res.map(r=>r.text).filter(Boolean);
-    if(texts.length) return texts;
-
-    if(scale && scale > 0){
-      const cw = Math.floor(w * scale);
-      const ch = Math.floor(h * scale);
-      const sx = Math.floor((w - cw)/2);
-      const sy = Math.floor((h - ch)/2);
-      const c2 = document.createElement("canvas");
-      c2.width = cw; c2.height = ch;
-      const ctx2 = c2.getContext("2d", { willReadFrequently:true });
-      ctx2.drawImage(c, sx, sy, cw, ch, 0, 0, cw, ch);
-      imgData = ctx2.getImageData(0, 0, cw, ch);
-      res = await ZXingWASM.readBarcodesFromPixels(imgData.data, cw, ch, ZX_OPTS);
-      texts = res.map(r=>r.text).filter(Boolean);
-      if(texts.length) return texts;
-
-      const d = imgData.data;
-      let sum = 0;
-      for(let i=0;i<d.length;i+=4) sum += 0.299*d[i]+0.587*d[i+1]+0.114*d[i+2];
-      const th = (sum/(d.length/4)) * 0.95;
-      for(let i=0;i<d.length;i+=4){
-        const g = 0.299*d[i]+0.587*d[i+1]+0.114*d[i+2];
-        const bw = g > th ? 0 : 255;
-        d[i]=d[i+1]=d[i+2]=bw;
-      }
-      ctx2.putImageData(imgData, 0, 0);
-      imgData = ctx2.getImageData(0, 0, cw, ch);
-      res = await ZXingWASM.readBarcodesFromPixels(imgData.data, cw, ch, ZX_OPTS);
-      return res.map(r=>r.text).filter(Boolean);
-    }
-    return [];
-  }
-
-  // ===== tick() ported verbatim from reference =====
+  // ===== Reference tick =====
   async function tick(){
     const v = $("#video");
     if(!stream) return;
@@ -408,9 +383,10 @@
     if(stream) timer = setTimeout(tick, 180);
   }
 
-  async function stopCamera(){
-    if(timer){ clearTimeout(timer); timer = null; }
-    if(stream){ stream.getTracks().forEach(t=>t.stop()); stream = null; }
+  function stopCamera(){
+    clearTimeout(timer);
+    if(stream) stream.getTracks().forEach(t => t.stop());
+    stream = null;
     const v = $("#video");
     v.srcObject = null;
     v.hidden = true;
@@ -437,7 +413,7 @@
       finished = false;
       tick();
     } catch(e){
-      await stopCamera();
+      stopCamera();
       msg("The camera could not start. Allow camera access.", true);
     }
   };
@@ -472,7 +448,7 @@
     openRoom(rooms.length-1);
   });
 
-  $("#back").addEventListener("click", async ()=>{ await stopCamera(); currentRoom=null; showSetup(); });
+  $("#back").addEventListener("click", ()=>{ stopCamera(); currentRoom=null; showSetup(); });
   $("#prev").addEventListener("click", ()=>{ if(currentRoom && currentRoom.idx>0){ currentRoom.idx--; stepIndex=0; finished=false; renderRoom(); } });
   $("#next").addEventListener("click", ()=>{ if(currentRoom && currentRoom.idx<currentRoom.pcs.length-1){ currentRoom.idx++; stepIndex=0; finished=false; renderRoom(); } });
   $("#skip").addEventListener("click", skipItem);
