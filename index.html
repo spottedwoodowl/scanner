@@ -7,9 +7,10 @@
 <meta name="theme-color" content="#ffffff">
 <title>PC & Keyboard Inventory Scanner</title>
 
-<!-- ZXing browser barcode / QR scanner -->
+<!-- ZXing browser barcode / QR scanner (jsDelivr UMD paths + fallback) -->
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/umd/zxing-browser.min.js"></script>
+
 <style>
 *, *::before, *::after { box-sizing: border-box; }
 
@@ -156,7 +157,7 @@ video {
         </div>
     </div>
     <div class="small">
-        Expected alphanumeric length for serial extraction (falls back to raw text if no exact match).
+        Strictly enforces the exact alphanumeric serial length entered for PC and Keyboard.
     </div>
 </div>
 
@@ -210,6 +211,8 @@ let scanControls = null;
 let reader = null;
 let scanning = false;
 let processing = false;
+let lastRejectedRaw = "";
+let lastRejectedAt = 0;
 
 const PC_FORMATS = [
     ZXing.BarcodeFormat.CODE_128,
@@ -225,38 +228,51 @@ const PC_FORMATS = [
 ];
 
 function getExpectedLength(step) {
-    const raw = step === "pc"
-        ? document.getElementById("pcLength").value
-        : document.getElementById("keyboardLength").value;
-    const length = Number(raw);
-    if (!Number.isInteger(length) || length < 1 || length > 100) {
-        throw new Error("Please enter a valid serial-number length (1–100).");
-    }
+    const input = document.getElementById(
+        step === "pc" ? "pcLength" : "keyboardLength"
+    );
+    let length = Number.parseInt(input.value, 10);
+
+    if (!Number.isFinite(length) || length < 1) length = 1;
+    if (length > 100) length = 100;
+
+    input.value = String(length);
     return length;
 }
 
-function extractSerial(rawText, step) {
-    const cleaned = String(rawText || "").trim().toUpperCase();
-    if (!cleaned) return "";
+["pcLength", "keyboardLength"].forEach((id, idx) => {
+    const el = document.getElementById(id);
+    const step = idx === 0 ? "pc" : "keyboard";
+    el.addEventListener("change", () => getExpectedLength(step));
+});
 
-    let expected;
-    try {
-        expected = getExpectedLength(step);
-    } catch (_) {
-        return cleaned;
+function extractEnforcedSerial(rawText, step) {
+    const cleaned = String(rawText || "").trim().toUpperCase();
+    if (!cleaned) return { ok: false, reason: "Empty scan" };
+
+    const expected = getExpectedLength(step);
+    const exact = new RegExp(`^[A-Z0-9]{${expected}}$`);
+
+    // 1. Exact match (e.g. 1D barcode of exact length)
+    if (exact.test(cleaned)) {
+        return { ok: true, serial: cleaned, expected };
     }
 
-    const exact = new RegExp(`^[A-Z0-9]{${expected}}$`);
-    if (exact.test(cleaned)) return cleaned;
-
+    // 2. Labeled field inside 2D QR/payload (e.g. "S:CND1234567;P:...")
     const labeled = cleaned.match(
-        new RegExp(`\\b(?:S|SN|SER|SERIAL)[:=\\s-]*([A-Z0-9]{${expected}})\\b`)
+        new RegExp(`\\b(?:S|SN|SER|SERIAL|SERNO)[:=\\s-]*([A-Z0-9]{${expected}})(?![A-Z0-9])`)
     );
-    if (labeled && labeled[1]) return labeled[1];
+    if (labeled && labeled[1]) {
+        return { ok: true, serial: labeled[1], expected };
+    }
 
+    // 3. Single delimited token matching exact length (rejects longer/shorter or multi-field codes)
     const tokens = cleaned.split(/[^A-Z0-9]+/).filter(Boolean);
-    const match = tokens.find(t => exact.test(t));
-    return match || cleaned;
+    if (tokens.length === 1 && exact.test(tokens[0])) {
+        return { ok: true, serial: tokens[0], expected };
+    }
+
+    return { ok: false, reason: `Length mismatch (expected ${expected} chars)`, expected };
 }
 
 function showStatus(message) {
@@ -312,11 +328,12 @@ async function startScanner(step) {
         showStatus("ERROR: Camera API unavailable in this browser.");
         return;
     }
-      const BrowserLib = window.ZXingBrowser || window.ZXing;
-          if (!window.ZXing || !BrowserLib || !BrowserLib.BrowserMultiFormatReader) {
-              showStatus("ERROR: ZXing browser library failed to load (check CDN/network/ad-blocker).");
-              return;
-          }
+
+    const BrowserLib = window.ZXingBrowser || window.__ZXingBrowserESM || window.ZXing;
+    if (!window.ZXing || !BrowserLib || !BrowserLib.BrowserMultiFormatReader) {
+        showStatus("ERROR: ZXing browser library failed to load (check CDN/network/ad-blocker).");
+        return;
+    }
 
     const video = document.getElementById("video");
     scanning = true;
@@ -330,9 +347,7 @@ async function startScanner(step) {
     hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, formats);
     hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
 
-    // <-- Use BrowserLib instead of ZXingBrowser
-
-    reader = new ZXingBrowser.BrowserMultiFormatReader(hints);
+    reader = new BrowserLib.BrowserMultiFormatReader(hints);
 
     const constraints = {
         audio: false,
@@ -357,15 +372,25 @@ async function startScanner(step) {
                 if (!scanning || processing || !result) return;
 
                 const raw = result.getText().trim();
-                const value = extractSerial(raw, step);
-                if (!value) return;
+                const check = extractEnforcedSerial(raw, step);
+
+                if (!check.ok) {
+                    const now = Date.now();
+                    if (raw !== lastRejectedRaw || now - lastRejectedAt > 1500) {
+                        lastRejectedRaw = raw;
+                        lastRejectedAt = now;
+                        showStatus(
+                            `Rejected "${raw}" — ${check.reason} for ${step === "pc" ? "PC" : "Keyboard"}.`
+                        );
+                    }
+                    return;
+                }
 
                 processing = true;
-                handleValidScan(value, step);
+                handleValidScan(check.serial, step);
             }
         );
 
-        // Request continuous autofocus if supported by the iPhone track
         const track = video.srcObject?.getVideoTracks?.()[0];
         const caps = track?.getCapabilities?.();
         if (caps?.focusMode?.includes("continuous")) {
@@ -392,13 +417,8 @@ async function startWorkflow() {
         return;
     }
 
-    try {
-        getExpectedLength("pc");
-        getExpectedLength("keyboard");
-    } catch (error) {
-        showStatus(error.message);
-        return;
-    }
+    getExpectedLength("pc");
+    getExpectedLength("keyboard");
 
     pcSerial = "";
     keyboardSerial = "";
@@ -525,6 +545,15 @@ async function clearInventory() {
     setStep("pc");
     showStatus("Inventory cleared.");
 }
+
+// Optional ESM fallback if UMD script tags are blocked on the network
+window.addEventListener("DOMContentLoaded", async () => {
+    if (window.ZXingBrowser || window.ZXing?.BrowserMultiFormatReader) return;
+    try {
+        const mod = await import("https://cdn.jsdelivr.net/npm/@zxing/browser@0.1.5/+esm");
+        window.__ZXingBrowserESM = mod;
+    } catch (_) {}
+});
 </script>
 </body>
 </html>
