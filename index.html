@@ -146,19 +146,25 @@
 (function(){
   "use strict";
   const $ = s => document.querySelector(s);
-  const storeKey = "hpAssetScannerV12";
+  const storeKey = "hpAssetScannerV13";
   let rooms = JSON.parse(localStorage.getItem(storeKey) || "[]");
   let currentRoom = null;
   let stepIndex = 0;
   let history = [];
 
-  // ===== EXACT reference: prepare module & READ options =====
-  const ready = (typeof ZXingWASM.prepareZXingModule === "function")
-    ? ZXingWASM.prepareZXingModule({
-        overrides: {},
-        fireImmediately: true
-      })
-    : Promise.resolve();
+  // Lazy ZXing prepare — don't call prepareZXingModule at load time
+  let zxReadyPromise = null;
+  function getZXReady(){
+    if(zxReadyPromise) return zxReadyPromise;
+    zxReadyPromise = (async () => {
+      if(typeof ZXingWASM === "undefined") throw new Error("ZXing-WASM script failed to load");
+      if(typeof ZXingWASM.prepareZXingModule === "function"){
+        await ZXingWASM.prepareZXingModule({ overrides: {}, fireImmediately: true });
+      }
+      return ZXingWASM;
+    })();
+    return zxReadyPromise;
+  }
 
   const READ = {
     formats: ["Code128", "Code39", "QRCode", "DataMatrix"],
@@ -168,7 +174,6 @@
 
   const canvas = document.createElement("canvas");
 
-  // ===== EXACT reference readFrom =====
   async function readFrom(source, sw, sh, maxSide, crop) {
     const cw = sw * crop;
     const ch = sh * crop;
@@ -177,14 +182,13 @@
     canvas.height = Math.round(ch * s);
     const g = canvas.getContext("2d", { willReadFrequently:true });
     g.drawImage(source, (sw - cw)/2, (sh - ch)/2, cw, ch, 0, 0, canvas.width, canvas.height);
-    await ready;
+    await getZXReady();
     const found = await ZXingWASM.readBarcodes(
       g.getImageData(0, 0, canvas.width, canvas.height), READ
     );
     return found.map(f => parseSerial(f.text)).filter(Boolean);
   }
 
-  // ===== EXACT reference live state =====
   let stream = null;
   let timer = 0;
   let lastRead = "";
@@ -192,8 +196,9 @@
   let finished = false;
 
   function saveRooms(){
-    localStorage.setItem(storeKey, JSON.stringify(rooms));
-    $("#saveState").textContent = "Saved " + new Date().toLocaleTimeString();
+    try { localStorage.setItem(storeKey, JSON.stringify(rooms)); } catch(e){}
+    const el = $("#saveState");
+    if(el) el.textContent = "Saved " + new Date().toLocaleTimeString();
   }
   function pcName(room, idx){ return `${room.loc}-${room.room}-${room.pcs[idx].name}`; }
   function currentPC(){ return currentRoom.pcs[currentRoom.idx]; }
@@ -302,7 +307,6 @@
     }
   }
 
-  // ===== EXACT reference parseSerial / looksRight =====
   function parseSerial(raw){
     const up = String(raw || "").trim().toUpperCase();
     if(!up) return "";
@@ -360,7 +364,6 @@
     msg("Undone.");
   }
 
-  // ===== EXACT reference tick =====
   async function tick(){
     const v = $("#video");
     if(!stream) return;
@@ -413,7 +416,6 @@
     }
   };
 
-  // Excel export
   $("#download").addEventListener("click", ()=>{
     const rows = [["PC","Desktop Serial","Monitor Serial"]];
     currentRoom.pcs.forEach(pc=>{
@@ -431,16 +433,23 @@
   $("#first").addEventListener("input", renderSetupPreview);
 
   $("#start").addEventListener("click", ()=>{
-    const loc = ($("#loc").value || "HP").toUpperCase();
-    const room = ($("#room").value || "HW3").toUpperCase();
-    const first = parseInt($("#first").value || "0",10);
-    const last = parseInt($("#last").value || "0",10);
-    if(isNaN(first) || isNaN(last) || last < first){ alert("Check first/last computer."); return; }
-    const pcs = [];
-    for(let i=first;i<=last;i++) pcs.push({ name:String(i).padStart(2,"0"), desktop:"", monitor:"" });
-    rooms.push({ loc, room, pcs, idx:0 });
-    saveRooms();
-    openRoom(rooms.length-1);
+    try {
+      const loc = ($("#loc").value || "HP").trim().toUpperCase();
+      const room = ($("#room").value || "HW3").trim().toUpperCase();
+      const first = parseInt($("#first").value || "0", 10);
+      const last = parseInt($("#last").value || "0", 10);
+      if(isNaN(first) || isNaN(last) || last < first){
+        $("#preview").textContent = "Check first/last computer range.";
+        return;
+      }
+      const pcs = [];
+      for(let i=first;i<=last;i++) pcs.push({ name:String(i).padStart(2,"0"), desktop:"", monitor:"" });
+      rooms.push({ loc, room, pcs, idx:0 });
+      saveRooms();
+      openRoom(rooms.length-1);
+    } catch(err){
+      $("#preview").textContent = "Start failed: " + err.message;
+    }
   });
 
   $("#back").addEventListener("click", ()=>{ stopCamera(); currentRoom=null; showSetup(); });
