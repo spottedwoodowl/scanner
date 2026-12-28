@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -13,7 +12,7 @@
 <script src="https://unpkg.com/@zxing/browser@0.1.5/umd/index.min.js"></script>
 
 <style>
-* { box-sizing: border-box; }
+*, *::before, *::after { box-sizing: border-box; }
 
 body {
     margin: 0;
@@ -72,6 +71,8 @@ button {
     cursor: pointer;
 }
 
+button:disabled { opacity: 0.5; cursor: default; }
+
 .primary { background: #1769d2; color: white; }
 .secondary { background: #e8edf3; color: #222; }
 .success { background: #16834a; color: white; }
@@ -79,8 +80,8 @@ button {
 
 video {
     width: 100%;
-    max-height: 280px;
-    background: #111;
+    height: 280px;
+    background: #222;
     border-radius: 10px;
     object-fit: cover;
 }
@@ -136,46 +137,34 @@ video {
 
     <div class="row">
         <div>
-            <label>Location</label>
+            <label for="location">Location</label>
             <input id="location" placeholder="e.g. HPL">
         </div>
         <div>
-            <label>Room</label>
+            <label for="room">Room</label>
             <input id="room" placeholder="e.g. Room 2">
         </div>
     </div>
 
     <div class="row">
         <div>
-            <label>PC S/N characters</label>
-            <input id="pcLength" type="number"
-                   min="1" max="100" value="10">
+            <label for="pcLength">PC S/N characters</label>
+            <input id="pcLength" type="number" min="1" max="100" value="10">
         </div>
         <div>
-            <label>Keyboard S/N characters</label>
-            <input id="keyboardLength" type="number"
-                   min="1" max="100" value="10">
+            <label for="keyboardLength">Keyboard S/N characters</label>
+            <input id="keyboardLength" type="number" min="1" max="100" value="10">
         </div>
     </div>
     <div class="small">
-        Enter the expected number of alphanumeric characters
-        for each serial number.
+        Expected alphanumeric length for serial extraction (falls back to raw text if no exact match).
     </div>
 </div>
 
 <div class="card">
-    <h3 id="stepTitle">Step 1 – PC Barcode</h3>
+    <h3 id="stepTitle">Step 1 – PC Barcode (1D)</h3>
 
-    <video id="video"
-       autoplay
-       muted
-       playsinline
-       webkit-playsinline
-       style="width:100%; height:280px;
-              object-fit:cover;
-              background:#222;
-              border-radius:10px;">
-	</video>
+    <video id="video" autoplay muted playsinline webkit-playsinline></video>
 
     <div class="status" id="status">
         Enter location and room, then start scanning.
@@ -183,13 +172,11 @@ video {
 
     <div class="serial" id="latestScan">Waiting for scan...</div>
 
-    <button class="primary" id="startButton"
-            onclick="startWorkflow()">
+    <button class="primary" id="startButton" onclick="startWorkflow()">
         Start Scanning
     </button>
 
-    <button class="secondary" id="skipButton"
-            onclick="skipCurrent()" disabled>
+    <button class="secondary" id="skipButton" onclick="skipCurrent()" disabled>
         Skip This Scan
     </button>
 
@@ -205,18 +192,12 @@ video {
         <div class="small">No records collected yet.</div>
     </div>
 
-    <button class="success" onclick="downloadCSV()">
-        Download CSV
-    </button>
-
-    <button class="secondary" onclick="clearInventory()">
-        Clear Inventory
-    </button>
+    <button class="success" onclick="downloadCSV()">Download CSV</button>
+    <button class="secondary" onclick="clearInventory()">Clear Inventory</button>
 </div>
 
 <div class="small">
-    Records are kept in memory only. Refreshing or closing
-    this page clears the inventory.
+    Records are kept in memory only. Refreshing or closing this page clears the inventory.
 </div>
 
 </div>
@@ -231,7 +212,6 @@ let reader = null;
 let scanning = false;
 let processing = false;
 
-// Supported 1D barcode formats for PC scanning
 const PC_FORMATS = [
     ZXing.BarcodeFormat.CODE_128,
     ZXing.BarcodeFormat.CODE_39,
@@ -246,31 +226,38 @@ const PC_FORMATS = [
 ];
 
 function getExpectedLength(step) {
-    const value = step === "pc"
+    const raw = step === "pc"
         ? document.getElementById("pcLength").value
         : document.getElementById("keyboardLength").value;
-
-    const length = Number(value);
-
+    const length = Number(raw);
     if (!Number.isInteger(length) || length < 1 || length > 100) {
-        throw new Error("Please enter a valid serial-number length.");
+        throw new Error("Please enter a valid serial-number length (1–100).");
     }
-
     return length;
 }
 
-function validSerial(value, step) {
-    let expected;
+function extractSerial(rawText, step) {
+    const cleaned = String(rawText || "").trim().toUpperCase();
+    if (!cleaned) return "";
 
+    let expected;
     try {
         expected = getExpectedLength(step);
-    } catch (error) {
-        showStatus(error.message);
-        return false;
+    } catch (_) {
+        return cleaned;
     }
 
-    return value.length === expected &&
-           /^[A-Za-z0-9]+$/.test(value);
+    const exact = new RegExp(`^[A-Z0-9]{${expected}}$`);
+    if (exact.test(cleaned)) return cleaned;
+
+    const labeled = cleaned.match(
+        new RegExp(`\\b(?:S|SN|SER|SERIAL)[:=\\s-]*([A-Z0-9]{${expected}})\\b`)
+    );
+    if (labeled && labeled[1]) return labeled[1];
+
+    const tokens = cleaned.split(/[^A-Z0-9]+/).filter(Boolean);
+    const match = tokens.find(t => exact.test(t));
+    return match || cleaned;
 }
 
 function showStatus(message) {
@@ -279,190 +266,118 @@ function showStatus(message) {
 
 function setStep(step) {
     currentStep = step;
-
     document.getElementById("stepTitle").textContent =
         step === "pc"
-        ? "Step 1 – PC Barcode (1D)"
-        : "Step 2 – Keyboard QR Code";
-
-    document.getElementById("latestScan").textContent =
-        "Waiting for scan...";
-
+            ? "Step 1 – PC Barcode (1D)"
+            : "Step 2 – Keyboard QR Code";
+    document.getElementById("latestScan").textContent = "Waiting for scan...";
     document.getElementById("skipButton").disabled = false;
 }
 
-
-
-async function startScanner(step) {
-
-    await stopScanner();
-
-    const video = document.getElementById("video");
-
-    if (!window.isSecureContext) {
-        showStatus("ERROR: Please open the HTTPS website.");
-        return;
-    }
-
-    if (!navigator.mediaDevices ||
-        !navigator.mediaDevices.getUserMedia) {
-        showStatus("ERROR: Camera API unavailable.");
-        return;
-    }
-
-    if (!window.ZXing || !window.ZXingBrowser) {
-        showStatus("ERROR: ZXing library not loaded.");
-        return;
-    }
-
-    scanning = true;
+async function stopScanner() {
+    scanning = false;
     processing = false;
 
-    video.muted = true;
-    video.autoplay = true;
-    video.playsInline = true;
-
-    const formats = step === "pc"
-        ? [
-            ZXing.BarcodeFormat.CODE_128,
-            ZXing.BarcodeFormat.CODE_39,
-            ZXing.BarcodeFormat.CODE_93,
-            ZXing.BarcodeFormat.CODABAR,
-            ZXing.BarcodeFormat.EAN_13,
-            ZXing.BarcodeFormat.EAN_8,
-            ZXing.BarcodeFormat.UPC_A,
-            ZXing.BarcodeFormat.UPC_E,
-            ZXing.BarcodeFormat.ITF
-          ]
-        : [
-            ZXing.BarcodeFormat.QR_CODE
-          ];
-
-    const hints = new Map();
-
-    hints.set(
-        ZXing.DecodeHintType.POSSIBLE_FORMATS,
-        formats
-    );
+    try {
+        if (scanControls && typeof scanControls.stop === "function") {
+            scanControls.stop();
+        }
+    } catch (_) {}
+    scanControls = null;
 
     try {
+        if (reader && typeof reader.reset === "function") {
+            reader.reset();
+        }
+    } catch (_) {}
+    reader = null;
 
-        showStatus("Requesting iPhone camera permission...");
-
-        reader =
-            new ZXingBrowser.BrowserMultiFormatReader(hints);
-
-        scanControls = await reader.decodeFromConstraints(
-            {
-                audio: false,
-                video: {
-                    facingMode: { ideal: "environment" },
-                    width: { ideal: 1280 },
-                    height: { ideal: 720 }
-                }
-            },
-            video,
-            (result, error) => {
-
-                if (!scanning || processing || !result) {
-                    return;
-                }
-
-                const value = result.getText().trim();
-
-                if (!validSerial(value, step)) {
-                    showStatus(
-                        "Invalid serial number. Expected " +
-                        getExpectedLength(step) +
-                        " alphanumeric characters."
-                    );
-                    return;
-                }
-
-                processing = true;
-
-                handleValidScan(value, step);
-            }
-        );
-
-        await video.play();
-
-        showStatus(
-            step === "pc"
-            ? "Camera active. Scan PC barcode."
-            : "Camera active. Scan keyboard QR code."
-        );
-
-    } catch (error) {
-
-        scanning = false;
-
-        console.error("Camera initialisation error:", error);
-
-        showStatus(
-            "Camera error: " +
-            error.name + " - " + error.message
-        );
+    const video = document.getElementById("video");
+    const stream = video && video.srcObject;
+    if (stream && typeof stream.getTracks === "function") {
+        stream.getTracks().forEach(t => t.stop());
+    }
+    if (video) {
+        video.srcObject = null;
     }
 }
 
-
-
 async function startScanner(step) {
     await stopScanner();
 
-    processing = false;
+    if (!window.isSecureContext) {
+        showStatus("ERROR: Camera requires HTTPS or localhost.");
+        return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showStatus("ERROR: Camera API unavailable in this browser.");
+        return;
+    }
+    if (!window.ZXing || !window.ZXingBrowser) {
+        showStatus("ERROR: ZXing browser library failed to load.");
+        return;
+    }
+
+    const video = document.getElementById("video");
     scanning = true;
+    processing = false;
 
     const formats = step === "pc"
         ? PC_FORMATS
-        : [ZXing.BarcodeFormat.QR_CODE];
+        : [ZXing.BarcodeFormat.QR_CODE, ZXing.BarcodeFormat.DATA_MATRIX];
 
     const hints = new Map();
-    hints.set(
-        ZXing.DecodeHintType.POSSIBLE_FORMATS,
-        formats
-    );
+    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, formats);
+    hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
 
     reader = new ZXingBrowser.BrowserMultiFormatReader(hints);
 
+    const constraints = {
+        audio: false,
+        video: {
+            facingMode: { ideal: "environment" },
+            width: { ideal: 1280 },
+            height: { ideal: 720 }
+        }
+    };
+
     showStatus(
         step === "pc"
-        ? "Scanning PC 1D barcode..."
-        : "Scanning keyboard QR code..."
+            ? "Starting rear camera for PC 1D barcode..."
+            : "Starting rear camera for keyboard QR code..."
     );
 
     try {
-        scanControls = await reader.decodeFromVideoDevice(
-            undefined,
-            document.getElementById("video"),
+        scanControls = await reader.decodeFromConstraints(
+            constraints,
+            video,
             (result, error) => {
+                if (!scanning || processing || !result) return;
 
-                if (!scanning || processing || !result) {
-                    return;
-                }
-
-                const value = result.getText().trim();
-
-                if (!validSerial(value, step)) {
-                    showStatus(
-                        "Invalid serial number. Expected " +
-                        getExpectedLength(step) +
-                        " alphanumeric characters. Continue scanning."
-                    );
-                    return;
-                }
+                const raw = result.getText().trim();
+                const value = extractSerial(raw, step);
+                if (!value) return;
 
                 processing = true;
                 handleValidScan(value, step);
             }
         );
+
+        // Request continuous autofocus if supported by the iPhone track
+        const track = video.srcObject?.getVideoTracks?.()[0];
+        const caps = track?.getCapabilities?.();
+        if (caps?.focusMode?.includes("continuous")) {
+            await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {});
+        }
+
+        showStatus(
+            step === "pc"
+                ? "Camera active. Hold PC barcode ~15–25 cm away."
+                : "Camera active. Point at keyboard QR code."
+        );
     } catch (error) {
         scanning = false;
-        showStatus(
-            "Camera error: " + error.message +
-            ". Check camera permission and HTTPS access."
-        );
+        showStatus("Camera error: " + (error.name || "Error") + " - " + error.message);
     }
 }
 
@@ -485,7 +400,6 @@ async function startWorkflow() {
 
     pcSerial = "";
     keyboardSerial = "";
-
     setStep("pc");
     await startScanner("pc");
 }
@@ -495,83 +409,62 @@ async function handleValidScan(value, step) {
 
     if (step === "pc") {
         pcSerial = value;
-
-        showStatus("Valid PC serial number. Switching to keyboard QR scan...");
-
+        showStatus("PC S/N captured (" + value + "). Switching to keyboard QR...");
         await stopScanner();
-
         setStep("keyboard");
-
-        // Automatically start the keyboard QR scanner
         await startScanner("keyboard");
-
     } else {
         keyboardSerial = value;
-
-        showStatus("Valid keyboard serial number. Saving inventory...");
-
+        showStatus("Keyboard S/N captured (" + value + "). Saving...");
         await stopScanner();
-
         saveRecord();
     }
 }
 
-function skipCurrent() {
+async function skipCurrent() {
+    await stopScanner();
     if (currentStep === "pc") {
         pcSerial = "";
         showStatus("PC scan skipped. Moving to keyboard QR scan.");
-
         setStep("keyboard");
-        startScanner("keyboard");
-
+        await startScanner("keyboard");
     } else {
         keyboardSerial = "";
-        stopScanner();
         saveRecord();
     }
 }
 
-function saveRecord() {
+async function saveRecord() {
     const location = document.getElementById("location").value.trim();
     const room = document.getElementById("room").value.trim();
-
     const index = records.length + 1;
     const pcNumber = "PC" + String(index).padStart(2, "0");
 
     records.push({
-        index: index,
+        index,
         location: location + " / " + room + " / " + pcNumber,
-        pcSerial: pcSerial,
-        keyboardSerial: keyboardSerial
+        pcSerial,
+        keyboardSerial
     });
 
     pcSerial = "";
     keyboardSerial = "";
-
     renderInventory();
-
-    showStatus("Entry saved. Ready for the next PC.");
-
     setStep("pc");
-
-    // Automatically prepare for the next PC
-    startScanner("pc");
+    showStatus("Entry saved. Ready for the next PC.");
+    await startScanner("pc");
 }
 
 function renderInventory() {
     const list = document.getElementById("inventoryList");
-
-    document.getElementById("count").textContent =
-        records.length + " record(s)";
+    document.getElementById("count").textContent = records.length + " record(s)";
 
     if (records.length === 0) {
-        list.innerHTML =
-            '<div class="small">No records collected yet.</div>';
+        list.innerHTML = '<div class="small">No records collected yet.</div>';
         return;
     }
 
     list.innerHTML = "";
-
     records.forEach(item => {
         const card = document.createElement("div");
         card.className = "inventory-item";
@@ -583,8 +476,7 @@ function renderInventory() {
         pc.textContent = "PC S/N: " + (item.pcSerial || "Skipped");
 
         const keyboard = document.createElement("div");
-        keyboard.textContent =
-            "Keyboard S/N: " + (item.keyboardSerial || "Skipped");
+        keyboard.textContent = "Keyboard S/N: " + (item.keyboardSerial || "Skipped");
 
         card.append(title, pc, keyboard);
         list.appendChild(card);
@@ -597,13 +489,7 @@ function downloadCSV() {
         return;
     }
 
-    const headers = [
-        "Index",
-        "Location",
-        "PC S/N",
-        "Keyboard S/N"
-    ];
-
+    const headers = ["Index", "Location", "PC S/N", "Keyboard S/N"];
     const rows = records.map(item => [
         item.index,
         item.location,
@@ -613,51 +499,30 @@ function downloadCSV() {
 
     function escapeCSV(value) {
         let text = String(value ?? "");
-
-        // Prevent spreadsheet formula injection
-        if (/^[=+\-@\t\r]/.test(text)) {
-            text = "'" + text;
-        }
-
+        if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
         return '"' + text.replace(/"/g, '""') + '"';
     }
 
-    const csv = [headers, ...rows]
-        .map(row => row.map(escapeCSV).join(","))
-        .join("\r\n");
-
-    const blob = new Blob(
-        ["\uFEFF" + csv],
-        { type: "text/csv;charset=utf-8;" }
-    );
-
+    const csv = [headers, ...rows].map(r => r.map(escapeCSV).join(",")).join("\r\n");
+    const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-
     link.href = url;
     link.download = "PC_Keyboard_Inventory.csv";
     link.click();
-
     URL.revokeObjectURL(url);
 }
 
 async function clearInventory() {
-    if (!confirm("Clear all collected inventory records?")) {
-        return;
-    }
-
+    if (!confirm("Clear all collected inventory records?")) return;
     await stopScanner();
-
     records = [];
     pcSerial = "";
     keyboardSerial = "";
-
     renderInventory();
     setStep("pc");
-
     showStatus("Inventory cleared.");
 }
-
 </script>
 </body>
 </html>
