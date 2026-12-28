@@ -146,13 +146,13 @@
 (function(){
   "use strict";
   const $ = s => document.querySelector(s);
-  const storeKey = "hpAssetScannerV11";
+  const storeKey = "hpAssetScannerV12";
   let rooms = JSON.parse(localStorage.getItem(storeKey) || "[]");
   let currentRoom = null;
   let stepIndex = 0;
   let history = [];
 
-  // ===== Reference: ZXing module ready (CDN provides WASM automatically) =====
+  // ===== EXACT reference: prepare module & READ options =====
   const ready = (typeof ZXingWASM.prepareZXingModule === "function")
     ? ZXingWASM.prepareZXingModule({
         overrides: {},
@@ -168,7 +168,7 @@
 
   const canvas = document.createElement("canvas");
 
-  // ===== Reference readFrom: center crop + downscale + readBarcodes =====
+  // ===== EXACT reference readFrom =====
   async function readFrom(source, sw, sh, maxSide, crop) {
     const cw = sw * crop;
     const ch = sh * crop;
@@ -184,7 +184,7 @@
     return found.map(f => parseSerial(f.text)).filter(Boolean);
   }
 
-  // ===== live camera state =====
+  // ===== EXACT reference live state =====
   let stream = null;
   let timer = 0;
   let lastRead = "";
@@ -302,7 +302,7 @@
     }
   }
 
-  // ===== Reference parseSerial / looksRight =====
+  // ===== EXACT reference parseSerial / looksRight =====
   function parseSerial(raw){
     const up = String(raw || "").trim().toUpperCase();
     if(!up) return "";
@@ -320,11 +320,6 @@
 
   function looksRight(raw){
     return !!parseSerial(raw);
-  }
-
-  function usedAt(serial){
-    if(!currentRoom) return false;
-    return currentRoom.pcs.some(pc => pc.desktop === serial || pc.monitor === serial);
   }
 
   function msg(text, warn){
@@ -365,7 +360,7 @@
     msg("Undone.");
   }
 
-  // ===== Reference tick =====
+  // ===== EXACT reference tick =====
   async function tick(){
     const v = $("#video");
     if(!stream) return;
