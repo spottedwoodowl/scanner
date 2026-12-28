@@ -139,33 +139,49 @@
   </section>
 </main>
 
+<!-- ZXing-WASM JS library (official IIFE) -->
 <script src="https://fastly.jsdelivr.net/npm/zxing-wasm@3.1.9/dist/iife/index.js"></script>
+<!-- SheetJS for Excel export -->
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 
 <script>
 (function(){
   "use strict";
   const $ = s => document.querySelector(s);
-  const storeKey = "hpAssetScannerV13";
+  const storeKey = "hpAssetScannerV14";
   let rooms = JSON.parse(localStorage.getItem(storeKey) || "[]");
   let currentRoom = null;
   let stepIndex = 0;
   let history = [];
 
-  // Lazy ZXing prepare — don't call prepareZXingModule at load time
-  let zxReadyPromise = null;
-  function getZXReady(){
-    if(zxReadyPromise) return zxReadyPromise;
-    zxReadyPromise = (async () => {
+  // ===== Load WASM binary ONCE and pass via prepareZXingModule (like reference) =====
+  const WASM_URL = "https://fastly.jsdelivr.net/npm/zxing-wasm@3.1.9/dist/reader/zxing_reader.wasm";
+  let readyPromise = null;
+
+  function getReady(){
+    if(readyPromise) return readyPromise;
+    readyPromise = (async () => {
       if(typeof ZXingWASM === "undefined") throw new Error("ZXing-WASM script failed to load");
-      if(typeof ZXingWASM.prepareZXingModule === "function"){
-        await ZXingWASM.prepareZXingModule({ overrides: {}, fireImmediately: true });
+      try {
+        const resp = await fetch(WASM_URL);
+        const wasmBinary = await resp.arrayBuffer();
+        await ZXingWASM.prepareZXingModule({
+          overrides: { wasmBinary: wasmBinary },
+          fireImmediately: true
+        });
+      } catch (e) {
+        // If direct fetch fails, try default prepare (CDN locateFile)
+        await ZXingWASM.prepareZXingModule({
+          overrides: {},
+          fireImmediately: true
+        });
       }
       return ZXingWASM;
     })();
-    return zxReadyPromise;
+    return readyPromise;
   }
 
+  // ===== EXACT reference READ options =====
   const READ = {
     formats: ["Code128", "Code39", "QRCode", "DataMatrix"],
     tryHarder: true,
@@ -174,6 +190,7 @@
 
   const canvas = document.createElement("canvas");
 
+  // ===== EXACT reference readFrom =====
   async function readFrom(source, sw, sh, maxSide, crop) {
     const cw = sw * crop;
     const ch = sh * crop;
@@ -182,13 +199,14 @@
     canvas.height = Math.round(ch * s);
     const g = canvas.getContext("2d", { willReadFrequently:true });
     g.drawImage(source, (sw - cw)/2, (sh - ch)/2, cw, ch, 0, 0, canvas.width, canvas.height);
-    await getZXReady();
+    await getReady();
     const found = await ZXingWASM.readBarcodes(
       g.getImageData(0, 0, canvas.width, canvas.height), READ
     );
     return found.map(f => parseSerial(f.text)).filter(Boolean);
   }
 
+  // ===== EXACT reference live state =====
   let stream = null;
   let timer = 0;
   let lastRead = "";
@@ -364,6 +382,7 @@
     msg("Undone.");
   }
 
+  // ===== EXACT reference tick =====
   async function tick(){
     const v = $("#video");
     if(!stream) return;
@@ -409,6 +428,8 @@
       lastRead = "";
       pausedUntil = 0;
       finished = false;
+      // Pre-warm WASM while camera starts
+      getReady().catch(()=>{});
       tick();
     } catch(e){
       stopCamera();
