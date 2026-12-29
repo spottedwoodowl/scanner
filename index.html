@@ -78,12 +78,32 @@ button:disabled { opacity: 0.5; cursor: default; }
 .success { background: #16834a; color: white; }
 .danger { background: #b83232; color: white; }
 
-video {
+.video-wrap {
+    position: relative;
     width: 100%;
     height: 280px;
-    background: #222;
     border-radius: 10px;
+    overflow: hidden;
+    background: #222;
+}
+
+video {
+    width: 100%;
+    height: 100%;
     object-fit: cover;
+    display: block;
+}
+
+.roi-box {
+    position: absolute;
+    left: 27.5%;
+    top: 27.5%;
+    width: 45%;
+    height: 45%;
+    border: 2px solid #22c55e;
+    border-radius: 8px;
+    box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.28);
+    pointer-events: none;
 }
 
 .status {
@@ -99,7 +119,7 @@ video {
     font-size: 20px;
     font-weight: bold;
     overflow-wrap: anywhere;
-    margin: 8px 0;
+    margin: 8px 0 4px;
 }
 
 .inventory-item {
@@ -117,6 +137,7 @@ video {
 .small {
     color: #666;
     font-size: 12px;
+    overflow-wrap: anywhere;
 }
 
 @media (max-width: 420px) {
@@ -157,23 +178,31 @@ video {
         </div>
     </div>
     <div class="small">
-        Strictly enforces the exact alphanumeric serial length entered for PC and Keyboard.
+        Enforces exact alphanumeric serial length for auto-advance; raw scans are still shown on screen and can be accepted with "Use Shown Text" or "Skip This Scan".
     </div>
 </div>
 
 <div class="card">
     <h3 id="stepTitle">Step 1 – PC Barcode (1D)</h3>
 
-    <video id="video" autoplay muted playsinline webkit-playsinline></video>
+    <div class="video-wrap">
+        <video id="video" autoplay muted playsinline webkit-playsinline></video>
+        <div class="roi-box" aria-hidden="true"></div>
+    </div>
 
     <div class="status" id="status">
         Enter location and room, then start scanning.
     </div>
 
     <div class="serial" id="latestScan">Waiting for scan...</div>
+    <div class="small" id="rawDebug">Raw: —</div>
 
     <button class="primary" id="startButton" onclick="startWorkflow()">
         Start Scanning
+    </button>
+
+    <button class="secondary" id="acceptShownButton" onclick="acceptShownNow()" disabled>
+        Use Shown Text
     </button>
 
     <button class="secondary" id="skipButton" onclick="skipCurrent()" disabled>
@@ -214,8 +243,20 @@ let processing = false;
 let lastRejectedRaw = "";
 let lastRejectedAt = 0;
 let currentDraftSerial = "";
+let recentHits = [];
 let cropTimer = null;
 let cropCanvas = null;
+
+let nativeQrDetector = null;
+if ("BarcodeDetector" in window) {
+    try {
+        nativeQrDetector = new window.BarcodeDetector({
+            formats: ["qr_code", "data_matrix"]
+        });
+    } catch (_) {
+        nativeQrDetector = null;
+    }
+}
 
 const PC_FORMATS = [
     ZXing.BarcodeFormat.CODE_128,
@@ -279,18 +320,64 @@ function showStatus(message) {
     document.getElementById("status").textContent = message;
 }
 
+function showRawScan(text, formatName = "", note = "") {
+    const cleaned = String(text ?? "").trim();
+    const tag = formatName ? ` [${formatName}]` : "";
+    document.getElementById("latestScan").textContent = cleaned || "Waiting for scan...";
+    document.getElementById("rawDebug").textContent =
+        `Raw${tag}: ${cleaned || "—"}${note ? " — " + note : ""}`;
+}
+
 function setStep(step) {
     currentStep = step;
     currentDraftSerial = "";
+    recentHits = [];
     document.getElementById("stepTitle").textContent =
         step === "pc"
             ? "Step 1 – PC Barcode (1D)"
             : "Step 2 – Keyboard QR Code";
     document.getElementById("latestScan").textContent = "Waiting for scan...";
+    document.getElementById("rawDebug").textContent = "Raw: —";
     document.getElementById("skipButton").disabled = false;
+    document.getElementById("acceptShownButton").disabled = false;
 }
 
-async function applyCloseRangeCameraTuning(video) {
+function isResultInsideCenterRoi(result, video, roiFraction = 0.45) {
+    const pts = result?.getResultPoints?.();
+    if (!pts || !pts.length || !video.videoWidth || !video.videoHeight) {
+        return true;
+    }
+    let sumX = 0, sumY = 0, count = 0;
+    for (const p of pts) {
+        const x = typeof p.getX === "function" ? p.getX() : p.x;
+        const y = typeof p.getY === "function" ? p.getY() : p.y;
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+            sumX += x;
+            sumY += y;
+            count++;
+        }
+    }
+    if (!count) return true;
+
+    const cx = sumX / count / video.videoWidth;
+    const cy = sumY / count / video.videoHeight;
+    const margin = (1 - roiFraction) / 2;
+    return cx >= margin && cx <= 1 - margin && cy >= margin && cy <= 1 - margin;
+}
+
+function passesConsensusLock(value, needed = 2, windowMs = 1500) {
+    const now = Date.now();
+    recentHits = recentHits.filter(h => now - h.ts <= windowMs);
+    recentHits.push({ value, ts: now });
+    const matches = recentHits.filter(h => h.value === value).length;
+    if (matches >= needed) {
+        recentHits = [];
+        return true;
+    }
+    return false;
+}
+
+async function applyCloseRangeCameraTuning(video, step) {
     const track = video?.srcObject?.getVideoTracks?.()[0];
     if (!track?.getCapabilities || !track?.applyConstraints) return;
 
@@ -301,7 +388,11 @@ async function applyCloseRangeCameraTuning(video) {
         advanced.push({ focusMode: "continuous" });
     }
     if (caps.zoom && typeof caps.zoom === "object") {
-        const targetZoom = Math.min(caps.zoom.max || 2, Math.max(caps.zoom.min || 1, 2));
+        const desiredZoom = step === "keyboard" ? 1.6 : 1.15;
+        const targetZoom = Math.min(
+            caps.zoom.max || desiredZoom,
+            Math.max(caps.zoom.min || 1, desiredZoom)
+        );
         advanced.push({ zoom: targetZoom });
     }
     if (advanced.length > 0) {
@@ -309,13 +400,13 @@ async function applyCloseRangeCameraTuning(video) {
     }
 }
 
-function decodeCenterCropFromVideo(video, readerInstance, size = 960) {
+function renderCenterCropCanvas(video, size = 960, roiFraction = 0.48) {
     if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
         return null;
     }
     const vw = video.videoWidth;
     const vh = video.videoHeight;
-    const cropSize = Math.min(vw, vh) * 0.5;
+    const cropSize = Math.min(vw, vh) * roiFraction;
     const sx = (vw - cropSize) / 2;
     const sy = (vh - cropSize) / 2;
 
@@ -325,12 +416,69 @@ function decodeCenterCropFromVideo(video, readerInstance, size = 960) {
     const ctx = cropCanvas.getContext("2d", { willReadFrequently: true });
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(video, sx, sy, cropSize, cropSize, 0, 0, size, size);
+    return cropCanvas;
+}
 
-    const dataUrl = cropCanvas.toDataURL("image/png");
+async function decodeCenterCropFromVideo(video, readerInstance, step) {
+    const canvas = renderCenterCropCanvas(video, 960, step === "keyboard" ? 0.42 : 0.5);
+    if (!canvas) return null;
+
+    if (step === "keyboard" && nativeQrDetector) {
+        try {
+            const codes = await nativeQrDetector.detect(canvas);
+            const first = codes?.[0]?.rawValue?.trim();
+            if (first) {
+                return { text: first, format: codes[0].format || "QR/DM" };
+            }
+        } catch (_) {}
+    }
+
     if (typeof readerInstance.decodeFromImageUrl === "function") {
-        return readerInstance.decodeFromImageUrl(dataUrl);
+        const dataUrl = canvas.toDataURL("image/png");
+        const res = await readerInstance.decodeFromImageUrl(dataUrl);
+        const text = res?.getText?.()?.trim();
+        if (text) {
+            return { text, format: res?.getBarcodeFormat?.() || "ZXing" };
+        }
     }
     return null;
+}
+
+async function processDecodedCandidate(rawText, formatName, step, resultObj, video, sourceLabel) {
+    if (!scanning || processing) return;
+
+    const raw = String(rawText || "").trim();
+    if (!raw) return;
+
+    if (resultObj && !isResultInsideCenterRoi(resultObj, video, 0.45)) {
+        showRawScan(raw, formatName, `${sourceLabel}, outside center box`);
+        return;
+    }
+
+    showRawScan(raw, formatName, sourceLabel);
+
+    const check = extractEnforcedSerial(raw, step);
+    if (!check.ok) {
+        currentDraftSerial = raw;
+        const now = Date.now();
+        if (raw !== lastRejectedRaw || now - lastRejectedAt > 1500) {
+            lastRejectedRaw = raw;
+            lastRejectedAt = now;
+            showStatus(
+                `Held "${raw}" — ${check.reason}. Tap "Use Shown Text" / "Skip This Scan" to accept as-is.`
+            );
+        }
+        return;
+    }
+
+    const neededHits = step === "pc" ? 2 : 1;
+    if (!passesConsensusLock(check.serial, neededHits, 1500)) {
+        showStatus(`Locking ${check.serial}... keep inside the green box.`);
+        return;
+    }
+
+    processing = true;
+    await handleValidScan(check.serial, step);
 }
 
 async function stopScanner() {
@@ -338,6 +486,8 @@ async function stopScanner() {
     cropTimer = null;
     scanning = false;
     processing = false;
+    recentHits = [];
+    document.getElementById("acceptShownButton").disabled = true;
 
     try {
         if (scanControls && typeof scanControls.stop === "function") {
@@ -384,6 +534,8 @@ async function startScanner(step) {
     const video = document.getElementById("video");
     scanning = true;
     processing = false;
+    recentHits = [];
+    document.getElementById("acceptShownButton").disabled = false;
 
     const formats = step === "pc"
         ? PC_FORMATS
@@ -417,53 +569,35 @@ async function startScanner(step) {
             video,
             (result, error) => {
                 if (!scanning || processing || !result) return;
-
                 const raw = result.getText().trim();
-                const check = extractEnforcedSerial(raw, step);
-
-                if (!check.ok) {
-                    currentDraftSerial = raw;
-                    const now = Date.now();
-                    if (raw !== lastRejectedRaw || now - lastRejectedAt > 1500) {
-                        lastRejectedRaw = raw;
-                        lastRejectedAt = now;
-                        showStatus(
-                            `Held "${raw}" — ${check.reason}. Tap "Skip This Scan" to accept as-is, or rescan.`
-                        );
-                    }
-                    return;
-                }
-
-                processing = true;
-                handleValidScan(check.serial, step);
+                const fmt = result.getBarcodeFormat?.() ?? "";
+                processDecodedCandidate(raw, fmt, step, result, video, "live");
             }
         );
 
-        await applyCloseRangeCameraTuning(video);
+        await applyCloseRangeCameraTuning(video, step);
 
-        // Periodic center-crop retry for small QR/Data Matrix stickers
         clearInterval(cropTimer);
         cropTimer = setInterval(async () => {
             if (!scanning || processing || !reader) return;
             try {
-                const res = await decodeCenterCropFromVideo(video, reader, 960);
-                const raw = res?.getText?.()?.trim();
-                if (!raw) return;
-
-                const check = extractEnforcedSerial(raw, step);
-                if (!check.ok) {
-                    currentDraftSerial = raw;
-                    return;
-                }
-                processing = true;
-                handleValidScan(check.serial, step);
+                const cropped = await decodeCenterCropFromVideo(video, reader, step);
+                if (!cropped?.text) return;
+                await processDecodedCandidate(
+                    cropped.text,
+                    cropped.format,
+                    step,
+                    null,
+                    video,
+                    "center-crop"
+                );
             } catch (_) {}
         }, 700);
 
         showStatus(
             step === "pc"
-                ? "Camera active. Hold PC barcode ~15–25 cm away."
-                : "Camera active. Point at keyboard QR code."
+                ? "Center the target PC barcode inside the green box."
+                : "Center the keyboard QR code inside the green box."
         );
     } catch (error) {
         scanning = false;
@@ -514,6 +648,13 @@ function acceptDraftOnSkip() {
     if (!raw) return "";
     document.getElementById("latestScan").textContent = raw;
     return raw;
+}
+
+async function acceptShownNow() {
+    const shown = document.getElementById("latestScan").textContent.trim();
+    if (!shown || shown === "Waiting for scan...") return;
+    currentDraftSerial = shown;
+    await skipCurrent();
 }
 
 async function skipCurrent() {
