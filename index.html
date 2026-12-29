@@ -213,6 +213,9 @@ let scanning = false;
 let processing = false;
 let lastRejectedRaw = "";
 let lastRejectedAt = 0;
+let currentDraftSerial = "";
+let cropTimer = null;
+let cropCanvas = null;
 
 const PC_FORMATS = [
     ZXing.BarcodeFormat.CODE_128,
@@ -251,14 +254,12 @@ function extractEnforcedSerial(rawText, step) {
     if (!cleaned) return { ok: false, reason: "Empty scan" };
 
     const expected = getExpectedLength(step);
-    const exact = new RegExp(`^[A-Z0-9]{${expected}}$`); // Upper Case Alphabet
+    const exact = new RegExp(`^[A-Z0-9]{${expected}}$`);
 
-    // 1. Exact match (e.g. 1D barcode of exact length)
     if (exact.test(cleaned)) {
         return { ok: true, serial: cleaned, expected };
     }
 
-    // 2. Labeled field inside 2D QR/payload (e.g. "S:CND1234567;P:...")
     const labeled = cleaned.match(
         new RegExp(`\\b(?:S|SN|SER|SERIAL|SERNO)[:=\\s-]*([A-Z0-9]{${expected}})(?![A-Z0-9])`)
     );
@@ -266,7 +267,6 @@ function extractEnforcedSerial(rawText, step) {
         return { ok: true, serial: labeled[1], expected };
     }
 
-    // 3. Single delimited token matching exact length (rejects longer/shorter or multi-field codes)
     const tokens = cleaned.split(/[^A-Z0-9]+/).filter(Boolean);
     if (tokens.length === 1 && exact.test(tokens[0])) {
         return { ok: true, serial: tokens[0], expected };
@@ -281,6 +281,7 @@ function showStatus(message) {
 
 function setStep(step) {
     currentStep = step;
+    currentDraftSerial = "";
     document.getElementById("stepTitle").textContent =
         step === "pc"
             ? "Step 1 – PC Barcode (1D)"
@@ -289,7 +290,52 @@ function setStep(step) {
     document.getElementById("skipButton").disabled = false;
 }
 
+async function applyCloseRangeCameraTuning(video) {
+    const track = video?.srcObject?.getVideoTracks?.()[0];
+    if (!track?.getCapabilities || !track?.applyConstraints) return;
+
+    const caps = track.getCapabilities();
+    const advanced = [];
+
+    if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+        advanced.push({ focusMode: "continuous" });
+    }
+    if (caps.zoom && typeof caps.zoom === "object") {
+        const targetZoom = Math.min(caps.zoom.max || 2, Math.max(caps.zoom.min || 1, 2));
+        advanced.push({ zoom: targetZoom });
+    }
+    if (advanced.length > 0) {
+        await track.applyConstraints({ advanced }).catch(() => {});
+    }
+}
+
+function decodeCenterCropFromVideo(video, readerInstance, size = 960) {
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+        return null;
+    }
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    const cropSize = Math.min(vw, vh) * 0.5;
+    const sx = (vw - cropSize) / 2;
+    const sy = (vh - cropSize) / 2;
+
+    if (!cropCanvas) cropCanvas = document.createElement("canvas");
+    cropCanvas.width = size;
+    cropCanvas.height = size;
+    const ctx = cropCanvas.getContext("2d", { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(video, sx, sy, cropSize, cropSize, 0, 0, size, size);
+
+    const dataUrl = cropCanvas.toDataURL("image/png");
+    if (typeof readerInstance.decodeFromImageUrl === "function") {
+        return readerInstance.decodeFromImageUrl(dataUrl);
+    }
+    return null;
+}
+
 async function stopScanner() {
+    clearInterval(cropTimer);
+    cropTimer = null;
     scanning = false;
     processing = false;
 
@@ -354,8 +400,8 @@ async function startScanner(step) {
         video: {
             facingMode: { ideal: "environment" },
             width: { ideal: 1920 },
-            height: { ideal: 1440 }, // HELP ON SMALL OBJECT
-			frameRate: { ideal: 30 }
+            height: { ideal: 1440 },
+            frameRate: { ideal: 30 }
         }
     };
 
@@ -376,12 +422,13 @@ async function startScanner(step) {
                 const check = extractEnforcedSerial(raw, step);
 
                 if (!check.ok) {
+                    currentDraftSerial = raw;
                     const now = Date.now();
                     if (raw !== lastRejectedRaw || now - lastRejectedAt > 1500) {
                         lastRejectedRaw = raw;
                         lastRejectedAt = now;
                         showStatus(
-                            `Rejected "${raw}" — ${check.reason} for ${step === "pc" ? "PC" : "Keyboard"}.`
+                            `Held "${raw}" — ${check.reason}. Tap "Skip This Scan" to accept as-is, or rescan.`
                         );
                     }
                     return;
@@ -392,11 +439,26 @@ async function startScanner(step) {
             }
         );
 
-        const track = video.srcObject?.getVideoTracks?.()[0];
-        const caps = track?.getCapabilities?.();
-        if (caps?.focusMode?.includes("continuous")) {
-            await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {});
-        }
+        await applyCloseRangeCameraTuning(video);
+
+        // Periodic center-crop retry for small QR/Data Matrix stickers
+        clearInterval(cropTimer);
+        cropTimer = setInterval(async () => {
+            if (!scanning || processing || !reader) return;
+            try {
+                const res = await decodeCenterCropFromVideo(video, reader, 960);
+                const raw = res?.getText?.()?.trim();
+                if (!raw) return;
+
+                const check = extractEnforcedSerial(raw, step);
+                if (!check.ok) {
+                    currentDraftSerial = raw;
+                    return;
+                }
+                processing = true;
+                handleValidScan(check.serial, step);
+            } catch (_) {}
+        }, 700);
 
         showStatus(
             step === "pc"
@@ -423,11 +485,13 @@ async function startWorkflow() {
 
     pcSerial = "";
     keyboardSerial = "";
+    currentDraftSerial = "";
     setStep("pc");
     await startScanner("pc");
 }
 
 async function handleValidScan(value, step) {
+    currentDraftSerial = "";
     document.getElementById("latestScan").textContent = value;
 
     if (step === "pc") {
@@ -444,16 +508,35 @@ async function handleValidScan(value, step) {
     }
 }
 
+function acceptDraftOnSkip() {
+    const raw = (currentDraftSerial || "").trim();
+    currentDraftSerial = "";
+    if (!raw) return "";
+    document.getElementById("latestScan").textContent = raw;
+    return raw;
+}
+
 async function skipCurrent() {
+    const accepted = acceptDraftOnSkip();
     await stopScanner();
+
     if (currentStep === "pc") {
-        pcSerial = "";
-        showStatus("PC scan skipped. Moving to keyboard QR scan.");
+        pcSerial = accepted;
+        showStatus(
+            accepted
+                ? `PC S/N accepted as-is (${accepted}). Moving to keyboard QR scan.`
+                : "PC scan skipped. Moving to keyboard QR scan."
+        );
         setStep("keyboard");
         await startScanner("keyboard");
     } else {
-        keyboardSerial = "";
-        saveRecord();
+        keyboardSerial = accepted;
+        showStatus(
+            accepted
+                ? `Keyboard S/N accepted as-is (${accepted}). Saving...`
+                : "Keyboard scan skipped. Saving..."
+        );
+        await saveRecord();
     }
 }
 
@@ -472,6 +555,7 @@ async function saveRecord() {
 
     pcSerial = "";
     keyboardSerial = "";
+    currentDraftSerial = "";
     renderInventory();
     setStep("pc");
     showStatus("Entry saved. Ready for the next PC.");
@@ -542,6 +626,7 @@ async function clearInventory() {
     records = [];
     pcSerial = "";
     keyboardSerial = "";
+    currentDraftSerial = "";
     renderInventory();
     setStep("pc");
     showStatus("Inventory cleared.");
