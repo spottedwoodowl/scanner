@@ -251,7 +251,7 @@ function extractEnforcedSerial(rawText, step) {
     if (!cleaned) return { ok: false, reason: "Empty scan" };
 
     const expected = getExpectedLength(step);
-    const exact = new RegExp(`^[A-Z0-9]{${expected}}$`);
+    const exact = new RegExp(`^[A-Z0-9]{${expected}}$`); // Upper Case Alphabet
 
     // 1. Exact match (e.g. 1D barcode of exact length)
     if (exact.test(cleaned)) {
@@ -354,7 +354,8 @@ async function startScanner(step) {
         video: {
             facingMode: { ideal: "environment" },
             width: { ideal: 1280 },
-            height: { ideal: 720 }
+            height: { ideal: 1080 }, // HELP ON SMALL OBJECT
+			frameRate: { ideal: 30 }
         }
     };
 
